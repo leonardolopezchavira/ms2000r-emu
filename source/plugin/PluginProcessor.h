@@ -11,6 +11,7 @@
 #include "core/syx_tool.h"
 #include "panel_params.h"
 #include "core/master_vr.h"
+#include "core/ms2000_block_pipeline.h"
 #include <array>
 
 class Ms2kProcessor : public juce::AudioProcessor, private juce::Timer
@@ -20,9 +21,13 @@ public:
     ~Ms2kProcessor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
+    void audioWorkgroupContextChanged(const juce::AudioWorkgroup& wg) override;   // PERF-ASYNC-1: the engine joins it (AU)
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    // PERF-ASYNC-1: what processBlock did before - the machine's side of one block (input, MIDI in -> output,
+    // MIDI out). Runs on the host's audio thread (engineBlocks = 0) or on the engine thread.
+    void renderBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&);
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -59,6 +64,13 @@ public:
     std::atomic<bool> powerSwitch{ true };               // PWR-SW-1: the Master VR's switch - POWER off at the minimum
     std::atomic<int> boostDb{ 0 };                       // OUT-BOOST-1: master output boost after the pot, 0..12 dB
     std::atomic<bool> transportMsgs{ true };             // MIDI-CLOCK b: Start (on a quarter) / Stop with the host transport
+    // PERF-ASYNC-1: the machine on its own engine thread, this many host blocks ahead of the host (0 = in the host's
+    // audio thread, as before; -1 = auto: the fewest blocks that make about 5 ms). Reported to the host as latency;
+    // applied at the next prepareToPlay.
+    std::atomic<int> engineBlocks{ -1 };
+    int engineBlocksFor(int samplesPerBlock) const;
+    void applyEngineSetting();                           // message thread: re-prepare with the new engineBlocks
+    juce::String engineInfo() const;                     // the engine's load and late blocks, for the Settings page
     juce::String libraryPath;                            // LIBRARY-1: the .syx the Library page shows
     void setKnob(unsigned mux, unsigned x, uint16_t v);
     void setSwitch(unsigned col, unsigned row, bool down);
@@ -157,6 +169,24 @@ private:
     std::vector<OutByte> m_outBytes;
     uint8_t m_outStatus = 0, m_outMsg[3] = {}; int m_outHave = 0, m_outNeed = 0;
     bool m_outSysex = false; std::vector<uint8_t> m_sysex;
+
+    // PERF-ASYNC-1
+    void addHostClock(juce::MidiBuffer& midi, int N);    // the host's tempo/transport as MIDI clock (audio thread)
+    void startEngine(int samplesPerBlock);
+    void stopEngine();
+    void engineJob(MS2000::Ms2kBlockPipeline::Job& j);   // engine thread
+    void engineThreadInit();                             // engine thread: real-time priority
+    MS2000::Ms2kBlockPipeline m_pipe;
+    bool m_async = false;                                // the pipeline runs (set in prepareToPlay)
+    int m_blockSize = 512;
+    juce::MidiBuffer m_engMidi;                          // engine thread: the job's MIDI in, then its MIDI out
+    std::atomic<double> m_engLoad{ 0.0 };                // engine ms per job / block duration, smoothed
+    std::atomic<uint64_t> m_engUnderruns{ 0 };
+    juce::SpinLock m_wgLock;                             // the host's audio workgroup, joined by the engine thread
+    juce::AudioWorkgroup m_workgroup;
+    std::atomic<int> m_wgGen{ 0 };
+    int m_wgJoined = 0;                                  // engine thread: the generation it has joined
+    juce::WorkgroupToken m_wgToken;                      // engine thread
 
     mutable std::mutex m_statusMx;
     juce::String m_status = "starting";

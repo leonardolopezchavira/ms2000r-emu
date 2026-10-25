@@ -26,6 +26,8 @@ namespace dsp56k
 	constexpr auto g_periphFunc = JitReg64(19);
 	constexpr auto g_ptrTargetClock = JitReg64(21);
 	constexpr auto g_ptrInstructions = JitReg64(27);
+	// MS2000 PERF-DSP-2 arm64: execUntilCycles keeps &m_cycles here (callee-saved, unused by the exec loop)
+	constexpr auto g_ptrCycles = JitReg64(28);
 #else
 	constexpr auto g_ptrDSP = asmjit::x86::r12;
 	constexpr auto g_counter = asmjit::x86::r13;
@@ -387,6 +389,109 @@ namespace dsp56k
 		for (size_t i=std::size(g_trampolineSavedGPs); i-- > 0;)
 			m_asm.pop(r64(g_trampolineSavedGPs[i]));
 		m_asm.pop(r64(regDspPtr));
+
+		m_asm.ret();
+		m_asm.finalize();
+		m_runtime.add(&m_funcExecUntilCycles, &codeHolder);
+
+		if (auto* profiling = m_dsp.getJit().getProfilingSupport())
+			profiling->addFunction("trampolineExecUntilCycles", reinterpret_cast<void*>(m_funcExecUntilCycles), codeHolder);
+#elif defined(HAVE_ARM64)
+		// MS2000 PERF-DSP-2 arm64 (2026-10-23): the x64 function above in the frame of the arm64 exec loop - per
+		// iteration the exec loop's body (interrupt func with the inlined "no peripheral due" test, then the block at
+		// the current PC), the same out-of-window PC exit, and "again while cycles < target".
+		asmjit::CodeHolder codeHolder;
+		initCodeHolder(codeHolder);
+
+		JitEmitter m_asm(&codeHolder);
+
+		m_asm.addDiagnosticOptions(asmjit::DiagnosticOptions::kValidateIntermediate);
+		m_asm.addDiagnosticOptions(asmjit::DiagnosticOptions::kValidateAssembler);
+
+		m_asm.push(r64(g_ptrDSP));
+		m_asm.push(r64(g_counter));
+		m_asm.push(r64(regDspPtr));
+		m_asm.push(r64(g_ptrJitEntries));
+		m_asm.push(r64(g_ptrInterruptFunc));
+		m_asm.push(r64(g_ptrPC));
+		m_asm.push(r64(g_periphFunc));
+		m_asm.push(r64(g_ptrTargetClock));
+		m_asm.push(r64(g_ptrInstructions));
+		m_asm.push(r64(g_ptrCycles));
+		m_asm.push(asmjit::a64::regs::x30);
+
+		const auto argDspPtr = r64(g_funcArgGPs[0]);
+		const auto argTarget = r64(g_funcArgGPs[1]);
+
+		m_asm.mov(r64(g_ptrDSP), argDspPtr);
+		m_asm.mov(r64(g_counter), argTarget);		// the cycle target, where the exec loop has its counter
+
+		m_asm.lea_(g_ptrJitEntries   , argDspPtr, &m_dsp.getJitEntries(), &m_dsp);
+		m_asm.lea_(g_ptrInterruptFunc, argDspPtr, &m_dsp.getInterruptFunc(), &m_dsp);
+		m_asm.lea_(g_ptrPC           , argDspPtr, &m_dsp.regs().pc.var, &m_dsp);
+
+		const auto* const periphFunc = reinterpret_cast<const void*>(m_dsp.getExecPeripheralsFunc());
+		const auto* const targetClock = m_dsp.getPeriph(0)->getTargetClockPtr();
+
+		m_asm.mov(g_periphFunc, asmjit::Imm(periphFunc));
+		m_asm.mov(g_ptrTargetClock, asmjit::Imm(targetClock));
+		m_asm.mov(g_ptrInstructions, asmjit::Imm(&m_dsp.getInstructionCounter()));
+		m_asm.mov(g_ptrCycles, asmjit::Imm(&m_dsp.getCycles()));
+
+		const auto ptrDspRegs = Jitmem::makeRelativePtr(&m_dsp.regs(), &m_dsp, argDspPtr, 8);
+		assert(ptrDspRegs.offset());
+		m_asm.add(regDspPtr, g_ptrDSP, ptrDspRegs.offset());
+
+		const auto label = m_asm.newNamedLabel("beginExecUntilCycles");
+		const auto lExitPc = m_asm.newLabel();
+		m_asm.align(asmjit::AlignMode::kCode, 64);
+		m_asm.bind(label);
+
+		// 1) the interrupt func (see generateExecLoopFunc)
+		{
+			const auto lCallInt = m_asm.newLabel();
+			const auto lSkipInt = m_asm.newLabel();
+
+			m_asm.ldr(g_funcToCall, Jitmem::makePtr(g_ptrInterruptFunc, 8));
+			m_asm.cmp(g_funcToCall, g_periphFunc);
+			m_asm.b(asmjit::arm::CondCode::kNE, lCallInt);
+			m_asm.ldr(r64(g_funcArgGPs[0]), Jitmem::makePtr(g_ptrTargetClock, 8));
+			m_asm.ldr(r64(g_funcArgGPs[1]), Jitmem::makePtr(g_ptrInstructions, 8));
+			m_asm.cmp(r64(g_funcArgGPs[0]), r64(g_funcArgGPs[1]));
+			m_asm.b(asmjit::arm::CondCode::kHI, lSkipInt);
+			m_asm.bind(lCallInt);
+			m_asm.mov(g_funcArgGPs[0], g_ptrDSP);
+			m_asm.blr(g_funcToCall);
+			m_asm.bind(lSkipInt);
+		}
+
+		// 2) the block at the current PC - never a PC outside the JIT-covered program window (see the x64 code)
+		m_asm.ldr(g_funcToCall, Jitmem::makePtr(g_ptrJitEntries, 8));
+		m_asm.ldr(r32(g_funcArgGPs[1]), Jitmem::makePtr(g_ptrPC, 4));
+		m_asm.mov(r32(g_funcArgGPs[3]), asmjit::Imm(static_cast<uint32_t>(m_dsp.memory().sizeP())));
+		m_asm.cmp(r32(g_funcArgGPs[1]), r32(g_funcArgGPs[3]));
+		m_asm.b(asmjit::arm::CondCode::kHS, lExitPc);
+		m_asm.ldr(g_funcToCall, Jitmem::makePtr(g_funcToCall, g_funcArgGPs[1], 3, 8));
+		m_asm.mov(r64(g_funcArgGPs[0]), regDspPtr);
+		m_asm.blr(g_funcToCall);
+
+		// 3) again while cycles < target
+		m_asm.ldr(r64(g_funcArgGPs[0]), Jitmem::makePtr(g_ptrCycles, 8));
+		m_asm.cmp(r64(g_funcArgGPs[0]), r64(g_counter));
+		m_asm.b(asmjit::arm::CondCode::kLO, label);
+
+		m_asm.bind(lExitPc);
+		m_asm.pop(asmjit::a64::regs::x30);
+		m_asm.pop(r64(g_ptrCycles));
+		m_asm.pop(r64(g_ptrInstructions));
+		m_asm.pop(r64(g_ptrTargetClock));
+		m_asm.pop(r64(g_periphFunc));
+		m_asm.pop(r64(g_ptrPC));
+		m_asm.pop(r64(g_ptrInterruptFunc));
+		m_asm.pop(r64(g_ptrJitEntries));
+		m_asm.pop(r64(regDspPtr));
+		m_asm.pop(r64(g_counter));
+		m_asm.pop(r64(g_ptrDSP));
 
 		m_asm.ret();
 		m_asm.finalize();

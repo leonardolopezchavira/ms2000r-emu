@@ -24,6 +24,14 @@
 #include <filesystem>
 #include "core/rom_paths.h"
 #include <cmath>
+#include <algorithm>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
+#include <pthread.h>
+#endif
+namespace MS2000 { void ms2kAudioWorkerThread(); }   // thread_prio_win.cpp: MMCSS (Windows) / QoS (macOS)
 
 namespace {
 std::atomic<bool> g_machineTaken{ false };
@@ -161,6 +169,7 @@ void Ms2kProcessor::timerCallback()
 Ms2kProcessor::~Ms2kProcessor()
 {
     stopTimer();
+    stopEngine();                                        // PERF-ASYNC-1: no engine job runs from here on
     stopMachine();
     if (m_owner) g_machineTaken = false;
     --g_liveProcessors;
@@ -429,6 +438,7 @@ bool Ms2kProcessor::startMachine()
 
 void Ms2kProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
+    stopEngine();                                        // PERF-ASYNC-1: the engine thread uses what is reset below
     m_hostRate = sampleRate > 0 ? sampleRate : 48000.0;
     const size_t cap = size_t(std::ceil(double(samplesPerBlock) * 48000.0 / m_hostRate)) + 64;
     m_srcL.reserve(cap * 2); m_srcR.reserve(cap * 2);
@@ -439,9 +449,176 @@ void Ms2kProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     for (int ch = 0; ch < 2; ++ch) { m_inInterp[ch].reset(); m_inFifo[ch].clear(); m_inFifo[ch].reserve(size_t(samplesPerBlock) * 2 + 64); }
     m_inTmp.resize(cap);
     if (!m_bootTried) bootMachine();
+    startEngine(samplesPerBlock);                        // PERF-ASYNC-1
 }
 
+void Ms2kProcessor::releaseResources()
+{
+    stopEngine();
+}
+
+// ---- PERF-ASYNC-1 (2026-10-23): the machine on its own engine thread ----
+// The host's audio thread hands each block (MIDI in at its sample positions, Audio In) to the engine and plays the
+// output of the block engineBlocks host blocks earlier; renderBlock() - what processBlock was - runs the machine on
+// the engine thread with exactly the blocks, events and offsets the host had, so the output is the in-thread output
+// delayed by the reported latency, sample for sample (tests/block_bench.cpp). What it buys: the host's audio thread
+// no longer pays for the emulation (its cost there is a copy), the emulation runs in parallel with the host's own
+// work on another core, and a slow block (a program change, a JIT compile) is absorbed by the latency.
+void Ms2kProcessor::startEngine(int samplesPerBlock)
+{
+    stopEngine();
+    m_blockSize = std::max(16, samplesPerBlock);
+    const int blocks = engineBlocksFor(m_blockSize);
+    if (blocks <= 0) { setLatencySamples(0); return; }
+    m_pipe.prepare(uint32_t(m_blockSize), 32, 65536 + 4096);   // a whole bank dump (SysEx) fits one job
+    const uint32_t lat = uint32_t(blocks * m_blockSize);
+    m_pipe.setLatency(lat);
+    // a late engine: wait up to 60 % of a block on the host's audio thread, then play silence for what is missing
+    const double blockUs = 1.0e6 * double(m_blockSize) / m_hostRate;
+    m_pipe.setMaxWait(std::chrono::microseconds(int64_t(blockUs * 0.6)));
+    if (const char* e = std::getenv("MS2K_ENGINEWAIT"); e && *e)   // tests: an unpaced host waits for the engine (ms)
+        m_pipe.setMaxWait(std::chrono::microseconds(int64_t(std::atof(e) * 1000.0)));
+    m_engMidi.ensureSize(65536 + 4096);
+    m_engLoad = 0.0;
+    m_pipe.start([this](MS2000::Ms2kBlockPipeline::Job& j) { engineJob(j); }, [this] { engineThreadInit(); });
+    m_async = true;
+    setLatencySamples(int(lat));
+}
+
+// Auto: the fewest host blocks that give the engine about 5 ms (48 kHz: 2 at 128, 4 at 64, 1 from 256 up) - in the
+// measurements a program change's JIT work and the heaviest programs' peaks fit in that, one 2.7 ms block did not.
+int Ms2kProcessor::engineBlocksFor(int samplesPerBlock) const
+{
+    int blocks = juce::jlimit(-1, 8, engineBlocks.load());
+    if (const char* e = std::getenv("MS2K_ENGINEBLOCKS"); e && *e) blocks = juce::jlimit(-1, 8, std::atoi(e));   // A/B
+    if (blocks < 0) {
+        const double blockMs = 1000.0 * double(std::max(16, samplesPerBlock)) / (m_hostRate > 0 ? m_hostRate : 48000.0);
+        blocks = juce::jlimit(1, 8, int(std::ceil(5.0 / blockMs - 1.0e-6)));
+    }
+    return blocks;
+}
+
+void Ms2kProcessor::stopEngine()
+{
+    m_pipe.stop();
+    m_async = false;
+}
+
+// Message thread: the Settings choice. Telling the host the new latency makes most hosts restart the audio
+// processing (releaseResources + prepareToPlay), which applies it; otherwise it applies at the next prepareToPlay.
+void Ms2kProcessor::applyEngineSetting()
+{
+    setLatencySamples(engineBlocksFor(m_blockSize) * m_blockSize);
+    saveGlobalSettings();
+}
+
+juce::String Ms2kProcessor::engineInfo() const
+{
+    if (!m_async) return "Engine: in the host's audio thread (no added latency).";
+    const double lat = double(m_pipe.latency());
+    return juce::String::formatted("Engine thread: %.0f %% of its time per block, %llu frames late since start; latency %d samples (%.1f ms).",
+                                   100.0 * m_engLoad.load(), (unsigned long long)m_engUnderruns.load(), int(lat), 1000.0 * lat / m_hostRate);
+}
+
+void Ms2kProcessor::audioWorkgroupContextChanged(const juce::AudioWorkgroup& wg)
+{
+    {
+        const juce::SpinLock::ScopedLockType l(m_wgLock);
+        m_workgroup = wg;
+    }
+    m_wgGen.fetch_add(1, std::memory_order_release);
+}
+
+// Engine thread, once: real-time scheduling. macOS: the time-constraint policy Core Audio's own threads have (a
+// period of one host block), so the thread runs on a performance core with the audio threads; Windows: MMCSS.
+void Ms2kProcessor::engineThreadInit()
+{
+#if defined(__APPLE__)
+    mach_timebase_info_data_t tb{};
+    mach_timebase_info(&tb);
+    const double msToAbs = (double(tb.denom) / double(tb.numer)) * 1.0e6;
+    const double periodMs = 1000.0 * double(m_blockSize) / m_hostRate;
+    thread_time_constraint_policy_data_t pol{};
+    pol.period = uint32_t(periodMs * msToAbs);
+    pol.computation = uint32_t(std::min(periodMs * 0.8, 10.0) * msToAbs);
+    pol.constraint = uint32_t(periodMs * msToAbs);
+    pol.preemptible = 1;
+    if (thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                          reinterpret_cast<thread_policy_t>(&pol), THREAD_TIME_CONSTRAINT_POLICY_COUNT) != KERN_SUCCESS)
+        MS2000::ms2kAudioWorkerThread();                 // QoS USER_INTERACTIVE at least
+#else
+    MS2000::ms2kAudioWorkerThread();
+#endif
+    juce::Thread::setCurrentThreadName("MS2000R engine");
+}
+
+void Ms2kProcessor::engineJob(MS2000::Ms2kBlockPipeline::Job& j)
+{
+    // the host's audio workgroup (AU on macOS 11+): join it, and again when it changes
+    if (const int g = m_wgGen.load(std::memory_order_acquire); g != m_wgJoined) {
+        m_wgJoined = g;
+        m_wgToken = juce::WorkgroupToken{};
+        juce::AudioWorkgroup wg;
+        { const juce::SpinLock::ScopedLockType l(m_wgLock); wg = m_workgroup; }
+        if (wg) wg.join(m_wgToken);
+    }
+    const int n = int(j.frames);
+    for (int c = 0; c < 2; ++c) {
+        if (j.hasInput) std::memcpy(j.out[size_t(c)].data(), j.in[size_t(c)].data(), sizeof(float) * size_t(n));
+        else std::fill(j.out[size_t(c)].begin(), j.out[size_t(c)].begin() + n, 0.0f);
+    }
+    float* chans[2] = { j.out[0].data(), j.out[1].data() };
+    juce::AudioBuffer<float> buf(chans, 2, n);
+    m_engMidi.clear();
+    for (uint32_t k = 0; k < j.nMidi; ++k) {
+        const auto& e = j.midi[k];
+        m_engMidi.addEvent(j.bytes.data() + e.off, int(e.len), int(e.pos));
+    }
+    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    renderBlock(buf, m_engMidi);
+    const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    const double load = ms / (1000.0 * double(n) / m_hostRate);
+    m_engLoad.store(m_engLoad.load(std::memory_order_relaxed) * 0.995 + load * 0.005, std::memory_order_relaxed);
+    for (const auto meta : m_engMidi) j.addMidiOut(uint32_t(std::max(0, meta.samplePosition)), meta.data, uint32_t(meta.numBytes));
+}
+
+// The host's audio thread.
 void Ms2kProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int N = buffer.getNumSamples();
+    if (N <= 0) { midi.clear(); return; }
+    addHostClock(midi, N);                               // the play head is only valid here
+    if (!m_async) { renderBlock(buffer, midi); return; }
+
+    const int nIn = getTotalNumInputChannels();
+    const int maxF = int(m_pipe.maxFrames());
+    auto it = midi.cbegin();
+    const auto end = midi.cend();
+    for (int off = 0; off < N; ) {                       // a block longer than prepareToPlay said: several jobs
+        const int n = std::min(maxF, N - off);
+        auto* j = m_pipe.beginJob(uint32_t(n));
+        if (j && nIn > 0) m_pipe.setInput(*j, buffer.getReadPointer(0) + off, buffer.getReadPointer(nIn > 1 ? 1 : 0) + off);
+        for (; it != end; ++it) {
+            const auto meta = *it;
+            if (meta.samplePosition >= off + n) break;
+            if (meta.numBytes <= 0) continue;
+            const uint32_t pos = uint32_t(std::max(0, meta.samplePosition - off));
+            if (!j || !m_pipe.addMidi(*j, pos, meta.data, uint32_t(meta.numBytes)))
+                m_pipe.carryMidi(meta.data, uint32_t(meta.numBytes));   // into the next job that can be queued
+        }
+        if (j) m_pipe.submit();
+        off += n;
+    }
+    midi.clear();
+    float* outL = buffer.getWritePointer(0);
+    float* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : nullptr;
+    m_pipe.read(outL, outR, uint32_t(N), [&](const uint8_t* d, uint32_t len, uint32_t pos) { midi.addEvent(d, int(len), int(pos)); });
+    for (int ch = 2; ch < buffer.getNumChannels(); ++ch) buffer.clear(ch, 0, N);
+    m_engUnderruns.store(m_pipe.underrunFrames(), std::memory_order_relaxed);
+}
+
+void Ms2kProcessor::renderBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
     m_blocks.fetch_add(1, std::memory_order_relaxed);   // HOSTDIAG-1
@@ -626,38 +803,7 @@ void Ms2kProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
     const uint32_t toRender = need > have ? uint32_t(need - have) : 0u;
     if (m_tmpL.size() < toRender) { m_tmpL.resize(toRender); m_tmpR.resize(toRender); m_tmpFlags.resize(toRender); }
 
-    // MIDI-CLOCK (2026-10-01, Tamas: with Global MIDI Clock = Ext the tempo went to 0 - a VST3 host sends no MIDI
-    // clock, only its tempo): the host's tempo as F8 timing clocks, 24 per quarter, into MIDI IN at their sample.
-    // Phase-locked to the host's ppq position while it plays; free-running at its tempo while it is stopped, so
-    // the arpeggiator keeps time either way. Settings: on/off.
-    // MIDI-CLOCK b (Tamas: the beat position too): the MS2000 receives F8, FA Start and FC Stop ("Arpeggiator stop")
-    // with Clock = External/Auto - no Song Position (MIDI Implementation, RECOGNIZED REALTIME). So when the host
-    // starts playing (or jumps, e.g. a loop), FA goes out AT ONCE, with a clock at the first sample of the block - the
-    // clock phase is snapped to the host's position (to the nearest clock, < half a clock = 1/48 quarter) - so the
-    // machine's beat 1 is where the host started (Tamas: waiting for the next quarter made the arp lag a beat);
-    // when the host stops, FC. Settings.
-    if (hostClock) {
-        double bpm = 0.0, ppq = 0.0; bool playing = false;
-        if (auto* ph = getPlayHead())
-            if (auto pos = ph->getPosition()) {
-                if (auto b = pos->getBpm()) bpm = *b;
-                if (auto p = pos->getPpqPosition(); p && pos->getIsPlaying()) { ppq = *p; playing = true; }
-            }
-        if (bpm > 1.0) {
-            const double tps = bpm / 60.0 * 24.0 / m_hostRate;            // clocks per host sample
-            double t0 = playing ? ppq * 24.0 : m_clockTick;
-            static const uint8_t f8 = 0xF8, fa = 0xFA, fc = 0xFC;
-            const bool tr = transportMsgs.load();
-            const bool start = playing && tr && (!m_wasPlaying || std::abs(t0 - m_clockTick) > 1.0);   // start or jump
-            if (!playing && m_wasPlaying && tr) midi.addEvent(&fc, 1, 0);
-            if (start) { t0 = std::round(t0); midi.addEvent(&fa, 1, 0); }   // beat 1 = this clock, now
-            const double t1 = t0 + tps * double(N);
-            for (double k = std::ceil(t0 - 1e-9); k < t1; k += 1.0)
-                midi.addEvent(&f8, 1, juce::jlimit(0, N - 1, int((k - t0) / tps)));
-            m_clockTick = t1;
-            m_wasPlaying = playing;
-        }
-    }
+    // MIDI-CLOCK: the host clock is added by processBlock (addHostClock) - the play head is the host thread's
 
     // MIDI IN: a host sample position -> the source frame it falls on in this render.
     m_midiIn.clear();
@@ -785,6 +931,44 @@ void Ms2kProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
     }
 }
 
+// MIDI-CLOCK (moved here from the block body, PERF-ASYNC-1): on the host's audio thread, before the block goes to the
+// machine - in this thread or on the engine thread.
+void Ms2kProcessor::addHostClock(juce::MidiBuffer& midi, const int N)
+{
+    // MIDI-CLOCK (2026-10-01, Tamas: with Global MIDI Clock = Ext the tempo went to 0 - a VST3 host sends no MIDI
+    // clock, only its tempo): the host's tempo as F8 timing clocks, 24 per quarter, into MIDI IN at their sample.
+    // Phase-locked to the host's ppq position while it plays; free-running at its tempo while it is stopped, so
+    // the arpeggiator keeps time either way. Settings: on/off.
+    // MIDI-CLOCK b (Tamas: the beat position too): the MS2000 receives F8, FA Start and FC Stop ("Arpeggiator stop")
+    // with Clock = External/Auto - no Song Position (MIDI Implementation, RECOGNIZED REALTIME). So when the host
+    // starts playing (or jumps, e.g. a loop), FA goes out AT ONCE, with a clock at the first sample of the block - the
+    // clock phase is snapped to the host's position (to the nearest clock, < half a clock = 1/48 quarter) - so the
+    // machine's beat 1 is where the host started (Tamas: waiting for the next quarter made the arp lag a beat);
+    // when the host stops, FC. Settings.
+    if (hostClock) {
+        double bpm = 0.0, ppq = 0.0; bool playing = false;
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition()) {
+                if (auto b = pos->getBpm()) bpm = *b;
+                if (auto p = pos->getPpqPosition(); p && pos->getIsPlaying()) { ppq = *p; playing = true; }
+            }
+        if (bpm > 1.0) {
+            const double tps = bpm / 60.0 * 24.0 / m_hostRate;            // clocks per host sample
+            double t0 = playing ? ppq * 24.0 : m_clockTick;
+            static const uint8_t f8 = 0xF8, fa = 0xFA, fc = 0xFC;
+            const bool tr = transportMsgs.load();
+            const bool start = playing && tr && (!m_wasPlaying || std::abs(t0 - m_clockTick) > 1.0);   // start or jump
+            if (!playing && m_wasPlaying && tr) midi.addEvent(&fc, 1, 0);
+            if (start) { t0 = std::round(t0); midi.addEvent(&fa, 1, 0); }   // beat 1 = this clock, now
+            const double t1 = t0 + tps * double(N);
+            for (double k = std::ceil(t0 - 1e-9); k < t1; k += 1.0)
+                midi.addEvent(&f8, 1, juce::jlimit(0, N - 1, int((k - t0) / tps)));
+            m_clockTick = t1;
+            m_wasPlaying = playing;
+        }
+    }
+}
+
 // ---- SETTINGS-1: user defaults ----
 // Until now the Settings switches lived only in the project chunk, so a new instance (and the restart that
 // "DSP on a second core" needs) always came up with the built-in defaults: hostClock + transportMsgs on, the rest off.
@@ -807,6 +991,7 @@ void Ms2kProcessor::loadGlobalSettings()
     transportMsgs = p.getBoolValue("transportMsgs", transportMsgs.load());
     knobFollow = p.getBoolValue("knobFollow", knobFollow.load());
     dspThread = p.getBoolValue("dspThread", dspThread.load());
+    engineBlocks = juce::jlimit(-1, 8, p.getIntValue("engineBlocks", engineBlocks.load()));   // PERF-ASYNC-1
     sysexOut = p.getBoolValue("sysexOut", sysexOut.load());
     powerSwitch = p.getBoolValue("powerSwitch", powerSwitch.load());
     boostDb = juce::jlimit(0, 12, p.getIntValue("boostDb", boostDb.load()));
@@ -822,6 +1007,7 @@ void Ms2kProcessor::saveGlobalSettings() const
     p.setValue("transportMsgs", transportMsgs.load());
     p.setValue("knobFollow", knobFollow.load());
     p.setValue("dspThread", dspThread.load());
+    p.setValue("engineBlocks", engineBlocks.load());
     p.setValue("sysexOut", sysexOut.load());
     p.setValue("powerSwitch", powerSwitch.load());
     p.setValue("boostDb", boostDb.load());

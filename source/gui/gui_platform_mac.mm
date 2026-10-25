@@ -56,6 +56,11 @@ void endRealtime() {}
 
 bool createWindow(const char* title, int width, int height)
 {
+    // GLFW's macOS default changes the working directory to the bundle's Contents/Resources when that folder exists.
+    // The emulator opens its files relative to the MS2000 folder (main() makes it the working directory): with the
+    // app icon in Contents/Resources, hd44780_a00.bin (the LCD font), thin_gui.ini and recordings/ were looked for
+    // inside the bundle - the LCD went blank and the settings were not kept. Keep the folder main() chose.
+    glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, GLFW_FALSE);
     if (!glfwInit()) return false;
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     // Not larger than the screen it opens on (the Windows size is 1600 x 1060).

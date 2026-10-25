@@ -9,6 +9,13 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     endif()
 endif()
 
+# SHARE-1 (2026-10-24): built for macOS 11 and later, not only for the macOS of the Mac that builds it (CMake's
+# default is the build machine's own version - an app built on macOS 27 would refuse to start on macOS 14).
+# 11.0 = Info.plist's LSMinimumSystemVersion. Must be set before project().
+if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+endif()
+
 project(KorgMS2000 VERSION 0.9.8 LANGUAGES CXX)
 
 # MAC-4: a plugin lives in a host that has its own JUCE (or its own anything), and macOS coalesces every exported
@@ -326,6 +333,9 @@ elseif(APPLE)
             COMMAND ${CMAKE_COMMAND} -E make_directory "${MS2K_APP}/Contents/MacOS"
             COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:ms2000_emulator>" "${MS2K_APP}/Contents/MacOS/ms2000_emulator"
             COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/Info.plist" "${MS2K_APP}/Contents/Info.plist"
+            # the app icon (cmake/macos/MS2000R_icon.svg, packed as .icns)
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${MS2K_APP}/Contents/Resources"
+            COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos/MS2000R.icns" "${MS2K_APP}/Contents/Resources/MS2000R.icns"
             COMMAND xattr -cr "${MS2K_APP}"   # codesign refuses extended attributes ("detritus")
             COMMAND codesign --force --sign - "${MS2K_APP}"
             DEPENDS ms2000_emulator
@@ -502,6 +512,15 @@ target_link_libraries(ipl_e2e ms2000 ms2k_ipl)
 add_executable(testmode_probe EXCLUDE_FROM_ALL source/tests/testmode_probe.cpp)
 target_include_directories(testmode_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
 target_link_libraries(testmode_probe ms2000)
+# PERF-ASYNC-1 (2026-10-23): host-block bench - sync render() vs the engine-thread pipeline, per-block times
+add_executable(block_bench EXCLUDE_FROM_ALL source/tests/block_bench.cpp)
+target_include_directories(block_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
+target_link_libraries(block_bench ms2000)
+add_executable(test_block_pipeline source/tests/test_block_pipeline.cpp)
+target_include_directories(test_block_pipeline PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)
+find_package(Threads REQUIRED)
+target_link_libraries(test_block_pipeline Threads::Threads)
+add_test(NAME BLOCK_pipeline COMMAND test_block_pipeline)
 # AUDIO-IN round (2026-09-26): the AK4522 ADC model against its datasheet numbers
 add_executable(test_ak4522 source/tests/test_ak4522.cpp)
 target_include_directories(test_ak4522 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/source)

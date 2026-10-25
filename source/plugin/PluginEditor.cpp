@@ -10,7 +10,7 @@
 
 namespace {
 constexpr int kTabH = 30;
-const juce::Colour kBg(28, 34, 38);
+const juce::Colour kBg(19, 22, 26);   // VISUAL-1: graphite round the panel (the standalone's)
 
 juce::Colour col(uint32_t c) { return juce::Colour(juce::uint8(c), juce::uint8(c >> 8), juce::uint8(c >> 16), juce::uint8(c >> 24)); }
 
@@ -111,6 +111,22 @@ struct DrawBackend final : VPanel::Backend {
     }
     void tooltip(const char* t) override { tip = t; }
     void lcd(VPanel::V2 a, VPanel::V2 b) override { if (pass == 0) return; flush(); if (lcdFn) lcdFn(R(a, b)); }
+    // VISUAL-1: the gradients as juce::ColourGradient (radial: inner at the focus, outer at r + |focus - c|)
+    void rectGrad(VPanel::V2 a, VPanel::V2 b, uint32_t top, uint32_t bottom, float r) override
+    {
+        if (skip()) return;
+        flush();
+        g.setGradientFill(juce::ColourGradient(col(top), 0.0f, a.y, col(bottom), 0.0f, b.y, false));
+        if (r > 0.0f) g.fillRoundedRectangle(R(a, b), r); else g.fillRect(R(a, b));
+    }
+    void circleGrad(VPanel::V2 c, float r, uint32_t inner, uint32_t outer, VPanel::V2 f, int) override
+    {
+        if (skip()) return;
+        flush();
+        const float maxd = r + std::hypot(f.x - c.x, f.y - c.y);
+        g.setGradientFill(juce::ColourGradient(col(inner), f.x, f.y, col(outer), f.x + maxd, f.y, true));
+        g.fillEllipse(c.x - r, c.y - r, 2 * r, 2 * r);
+    }
 };
 
 juce::Typeface::Ptr loadPanelFace()
@@ -132,6 +148,7 @@ juce::Typeface::Ptr loadPanelFace()
 
 Ms2kEditor::Ms2kEditor(Ms2kProcessor& p) : AudioProcessorEditor(p), m_proc(p)
 {
+    setLookAndFeel(&m_laf);                              // VISUAL-1
     m_face = loadPanelFace();
     // HD44780 A00 character generator, if the local dump is present (thin_gui's loadCgRom: 16 bytes a
     // character, rows 0-7, 5 low bits). Without it the LCD is drawn as text. The working directory is the
@@ -158,6 +175,29 @@ Ms2kEditor::Ms2kEditor(Ms2kProcessor& p) : AudioProcessorEditor(p), m_proc(p)
     m_dspThr.onClick = [this] { m_proc.dspThread = m_dspThr.getToggleState(); m_proc.saveGlobalSettings(); };
     m_dspThr.setColour(juce::ToggleButton::textColourId, juce::Colour(236, 242, 244));
     addChildComponent(m_dspThr);
+    // PERF-ASYNC-1
+    m_engine.addItem("Engine in the host's audio thread  (no added latency)", 1);
+    m_engine.addItem("Engine thread, auto: about 5 ms ahead  (recommended)", 2);
+    m_engine.addItem("Engine thread, 1 block ahead  (latency = 1 host buffer)", 3);
+    m_engine.addItem("Engine thread, 2 blocks ahead", 4);
+    m_engine.addItem("Engine thread, 3 blocks ahead", 5);
+    m_engine.addItem("Engine thread, 4 blocks ahead", 6);
+    {   // engineBlocks: 0 = host thread, -1 = auto, 1..4 blocks
+        const int b = juce::jlimit(-1, 4, m_proc.engineBlocks.load());
+        m_engine.setSelectedId(b == 0 ? 1 : b < 0 ? 2 : b + 2, juce::dontSendNotification);
+    }
+    m_engine.onChange = [this] {
+        const int id = m_engine.getSelectedId();
+        m_proc.engineBlocks = id == 1 ? 0 : id == 2 ? -1 : id - 2;
+        m_proc.applyEngineSetting();
+    };
+    addChildComponent(m_engine);
+    m_engineLbl.setText("More blocks ahead = more latency, fewer dropouts. Applied when the host restarts audio (or with the next buffer size change).", juce::dontSendNotification);
+    m_engineLbl.setColour(juce::Label::textColourId, juce::Colour(236, 242, 244));
+    m_engineLbl.setMinimumHorizontalScale(0.7f);
+    addChildComponent(m_engineLbl);
+    m_engineInfo.setColour(juce::Label::textColourId, juce::Colour(180, 200, 210));
+    addChildComponent(m_engineInfo);
     m_follow.setToggleState(m_proc.knobFollow.load(), juce::dontSendNotification);
     m_follow.onClick = [this] { m_proc.knobFollow = m_follow.getToggleState(); m_proc.saveGlobalSettings(); refreshKnobs(); m_dirty = true; };
     m_follow.setColour(juce::ToggleButton::textColourId, juce::Colour(236, 242, 244));
@@ -254,6 +294,7 @@ Ms2kEditor::Ms2kEditor(Ms2kProcessor& p) : AudioProcessorEditor(p), m_proc(p)
 Ms2kEditor::~Ms2kEditor()
 {
     stopTimer();
+    setLookAndFeel(nullptr);
     if (getWidth() >= 700) { m_proc.editorWDefault = getWidth(); m_proc.saveGlobalSettings(); }   // UI-SIZE-1
     if (m_demoPhase) { m_proc.setSwitch(3, 6, false); m_proc.setSwitch(4, 0, false); m_demoPhase = 0; }
     m_io.releaseAll();   // STATED: a key held by the mouse or LATCH is let go when the editor closes
@@ -275,6 +316,7 @@ void Ms2kEditor::showTab(int t)
     m_tabSettings.setToggleState(t == 1, juce::dontSendNotification);
     m_tabLibrary.setToggleState(t == 2, juce::dontSendNotification);
     m_transport.setVisible(t == 1); m_sysexOut.setVisible(t == 1); m_powerSw.setVisible(t == 1); m_boost.setVisible(t == 1); m_boostLbl.setVisible(t == 1); m_follow.setVisible(t == 1); m_dspThr.setVisible(t == 1);
+    m_engine.setVisible(t == 1); m_engineLbl.setVisible(t == 1); m_engineInfo.setVisible(t == 1);
     for (auto* c : std::initializer_list<juce::Component*>{ &m_libOpen, &m_list, &m_libFile, &m_libStatus }) c->setVisible(t == 2);
     for (auto* c : std::initializer_list<juce::Component*>{ &m_mic2, &m_dac20, &m_clock, &m_demo, &m_syxLoad, &m_syxSave, &m_syxStatus, &m_homeBtn, &m_help, &m_status }) c->setVisible(t == 1);
     if (t != 0) { m_io.releaseAll(); m_mouse.active.clear(); }
@@ -309,6 +351,8 @@ void Ms2kEditor::resized()
     { auto row = r.removeFromTop(30); m_boost.setBounds(row.removeFromLeft(260)); m_boostLbl.setBounds(row); }
     m_follow.setBounds(r.removeFromTop(30));
     m_dspThr.setBounds(r.removeFromTop(30));
+    { auto row = r.removeFromTop(30); m_engine.setBounds(row.removeFromLeft(420).reduced(0, 3)); row.removeFromLeft(10); m_engineLbl.setBounds(row); }
+    m_engineInfo.setBounds(r.removeFromTop(24));
     r.removeFromTop(10);
     m_demo.setBounds(r.removeFromTop(30).withWidth(300));
     r.removeFromTop(10);
@@ -369,7 +413,7 @@ void Ms2kEditor::testClick(float px, float py, bool shift)
 {
     const auto pa = panelArea();
     const float s = pa.getWidth() / VPanel::kW;
-    m_mouse.pos = VPanel::V2(pa.getX() + px * s, pa.getY() + py * s); m_mouse.inside = true;
+    m_mouse.pos = VPanel::V2(pa.getX() + (px + VPanel::kEar) * s, pa.getY() + py * s); m_mouse.inside = true;   // layout x is inside the left ear (VISUAL-1)
     m_mouse.btn = true; m_mouse.press = true; m_mouse.shift = shift; m_mouse.active.clear();
     runInput();
     m_mouse.btn = false; m_mouse.active.clear();
@@ -383,6 +427,7 @@ void Ms2kEditor::timerCallback()
     // AUTOMATION-1: a host gesture lasts while the mouse button is down (wheel steps end on the next tick)
     if (!juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()) m_proc.endUserEdits();
     if (!isShowing() && m_testTick < 0 && m_demoPhase == 0) return;   // DSP-THREAD b: nothing to draw while hidden/minimised
+    if (m_tab == 1 && ++m_engineTick >= 15) { m_engineTick = 0; m_engineInfo.setText(m_proc.engineInfo(), juce::dontSendNotification); }   // PERF-ASYNC-1
     if (m_testTick >= 0) {
         ++m_testTick;
         if (m_testTick == 60) setSize(1400, int(std::lround(1400.0f * VPanel::kH / VPanel::kW)) + kTabH);
@@ -455,8 +500,10 @@ void Ms2kEditor::timerCallback()
 // every dot on whole pixels; below 3 px a dot keeps no gap
 void Ms2kEditor::drawLcd(juce::Graphics& g, juce::Rectangle<float> r) const
 {
-    const juce::Colour glass(186, 220, 64), on(26, 38, 16), off(172, 206, 58);
-    g.setColour(glass); g.fillRoundedRectangle(r, 2.0f);
+    // VISUAL-1 (as thin_gui's drawLcdPanel): the backlight falls off down the glass; unlit dots a faint shade of it
+    const juce::Colour on(juce::uint8(22), juce::uint8(34), juce::uint8(12), juce::uint8(240)), off(juce::uint8(0), juce::uint8(20), juce::uint8(0), juce::uint8(16));
+    g.setGradientFill(juce::ColourGradient(juce::Colour(206, 236, 96), 0.0f, r.getY(), juce::Colour(158, 198, 54), 0.0f, r.getBottom(), false));
+    g.fillRoundedRectangle(r, 2.0f);
     const float dot = juce::jmin(r.getWidth() / 101.0f, r.getHeight() / 23.0f);
     const float ox = std::floor(r.getCentreX() - 47.5f * dot), oy = std::floor(r.getCentreY() - 8.5f * dot);
     const float gap = dot >= 3.0f ? juce::jmax(1.0f, std::floor(dot * 0.15f + 0.5f)) : 0.0f;

@@ -82,6 +82,10 @@ private:
     void listBoxItemClicked(int row, const juce::MouseEvent&) override;
     // KNOB-FOLLOW: the pots drawn from the edit buffer (or where the physical pots stand)
     juce::ToggleButton m_dspThr{ "DSP on a second core  (less load on the host's audio thread, more CPU in total; from the next start)" };
+    // PERF-ASYNC-1: where the machine runs (the host's audio thread, or the engine thread N blocks ahead)
+    juce::ComboBox m_engine;
+    juce::Label m_engineLbl, m_engineInfo;
+    int m_engineTick = 0;
     juce::ToggleButton m_follow{ "Knobs show the program  (off: a pot stays where you leave it, as on the unit)" };
     uint16_t m_disp[4][8] = {};
     int m_lastMoved = -1; juce::uint32 m_lastMoveMs = 0;
@@ -91,6 +95,12 @@ private:
     juce::TextButton m_homeBtn{ "Choose the MS2000 folder..." };
     std::unique_ptr<juce::FileChooser> m_chooser;
     juce::Label m_help, m_status;
+    // VISUAL-1: the tabs and Settings controls in the standalone's graphite and blue (modern_style.h)
+    struct Laf : juce::LookAndFeel_V4 {
+        Laf() : juce::LookAndFeel_V4(juce::LookAndFeel_V4::ColourScheme(
+            juce::Colour(19, 22, 26), juce::Colour(28, 32, 38), juce::Colour(32, 37, 44), juce::Colour(255, 255, 255).withAlpha(0.10f),
+            juce::Colour(226, 231, 236), juce::Colour(74, 146, 214), juce::Colours::white, juce::Colour(52, 112, 172), juce::Colour(226, 231, 236))) {}
+    } m_laf;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Ms2kEditor)
 };

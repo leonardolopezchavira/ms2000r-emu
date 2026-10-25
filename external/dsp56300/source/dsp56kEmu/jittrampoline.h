@@ -3,7 +3,13 @@
 #include <cstdint>
 #include <vector>
 #include <cstdio>
+#ifdef _MSC_VER
 #include <intrin.h>
+#else
+#ifndef _ReturnAddress
+#define _ReturnAddress() __builtin_return_address(0)
+#endif
+#endif
 
 #include "jitasmjithelpers.h"
 #include "jittypes.h"
@@ -53,11 +59,13 @@ namespace dsp56k
 			// 2026-10-13 hunt: hexdump the generated execUntilCycles dispatch - the ASM reads
 			// &funcRecreate from a cell the C++ reads as the block func; decode the real encoding.
 			{
+				if (m_funcExecUntilCycles) {  // MAC-FIX: not generated on arm64
 				const auto* p = reinterpret_cast<const unsigned char*>(m_funcExecUntilCycles);
 				std::fprintf(stderr, "[TRAMP] execUntilCycles bytes:");
 				for (size_t i = 0; i < 192; ++i)
 					std::fprintf(stderr, "%02X", p[i]);
 				std::fprintf(stderr, "\n");
+				}
 			}
 		}
 
@@ -94,7 +102,7 @@ namespace dsp56k
 			same sequence as "while(cycles < target) dsp.exec()": before every block the interrupt/peripheral function
 			(with the exec loop's inlined "no peripheral due" test, which is execPeriph()'s own first test), then the
 			block at the current PC. Idea from joelanders/dsp56300-md-mm ("Add cycle-bounded JIT trampoline execution").
-			x64 only; elsewhere the function is not generated and DSP::execUntilCycles loops over exec(). */
+			x64 and (MS2000 2026-10-23) arm64; elsewhere DSP::execUntilCycles loops over exec(). */
 		bool hasExecUntilCycles() const noexcept { return m_funcExecUntilCycles != nullptr; }
 		void execUntilCycles(DSP* _dsp, const uint64_t _targetCycles) noexcept
 		{

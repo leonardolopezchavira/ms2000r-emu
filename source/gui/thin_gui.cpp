@@ -12,6 +12,7 @@
 #include "../core/dsp56362_emulator.h"
 #include "../core/lcd_gui.h"
 #include "vector_panel_imgui.h"
+#include "modern_style.h"
 #include "../core/syx_tool.h"
 #include "../core/knob_follow.h"
 #include <cmath>
@@ -92,8 +93,10 @@ void drawLcd(const LcdGuiSnapshot& s, const CgRom& rom, float dot)
 void drawLcdPanel(const LcdGuiSnapshot& s, const CgRom& rom, ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImU32 glass = IM_COL32(186, 220, 64, 255), on = IM_COL32(26, 38, 16, 255), off = IM_COL32(172, 206, 58, 255);
-    dl->AddRectFilled(a, b, glass, 2.0f);
+    // VISUAL-1: the backlight is brightest at the top and falls off down the glass; unlit dots are a faint shade
+    // of it, lit ones a deep olive (the R's yellow-green STN panel)
+    const ImU32 on = IM_COL32(22, 34, 12, 240), off = IM_COL32(0, 20, 0, 16);
+    dl->AddRectFilledMultiColor(a, b, IM_COL32(206, 236, 96, 255), IM_COL32(206, 236, 96, 255), IM_COL32(158, 198, 54, 255), IM_COL32(158, 198, 54, 255));
     const float dot = (std::min)((b.x - a.x) / 101.0f, (b.y - a.y) / 23.0f);
     const float ox = std::floor((a.x + b.x) * 0.5f - 47.5f * dot), oy = std::floor((a.y + b.y) * 0.5f - 8.5f * dot);
     const float gap = dot >= 3.0f ? (std::max)(1.0f, std::floor(dot * 0.15f + 0.5f)) : 0.0f;
@@ -178,13 +181,13 @@ int run_thin_gui(MS2000::Ms2kRunner& runner, std::function<std::unique_ptr<MS200
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
-    ImGui::StyleColorsDark();
+    Ms2kStyle::apply();                                   // VISUAL-1
     // VECTOR-PANEL legends: a narrow bold sans from the OS, loaded large so it scales down crisp; the
     // default font stays the UI font (added first). None found -> the default font.
     ImFont* panelFont = nullptr;
     {
         ImGuiIO& fio = ImGui::GetIO();
-        fio.Fonts->AddFontDefault();
+        Ms2kStyle::loadUiFont(15.0f);                     // VISUAL-1: the OS sans as the UI font (first = default)
         for (const std::string& cf : GuiPlatform::panelFontFiles())
             if (std::filesystem::exists(cf)) { panelFont = fio.Fonts->AddFontFromFileTTF(cf.c_str(), 40.0f); break; }
     }

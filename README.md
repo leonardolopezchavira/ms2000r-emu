@@ -1,5 +1,17 @@
 # ms2000r-emu  (v0.9.8)
 
+> **About this fork.** It is the original emulator with changes for **macOS on Apple Silicon**:
+>
+> - **Build fixes** for arm64.
+> - **An engine thread for the plugin.** It runs at 48 kHz with 128-sample buffers without crackles, with the latency
+>   reported to the host.
+> - **Faster DSP code generation**, with bit-identical audio.
+> - **A hardware-style panel.**
+> - **A minimum of macOS 11.**
+>
+> [MODIFICATIONS.md](MODIFICATIONS.md) lists them all. Like the original, it contains **no firmware**: you need dumps
+> from your own unit.
+
 A hardware-level emulator of the **KORG MS2000R** (rack version of the MS2000 analog-modeling synthesizer):
 the H8S/2350 main CPU runs the original firmware instruction by instruction, and the DSP56362 runs the
 original DSP code on the dsp56300 emulator library. Nothing of the synth engine is re-implemented - the sound

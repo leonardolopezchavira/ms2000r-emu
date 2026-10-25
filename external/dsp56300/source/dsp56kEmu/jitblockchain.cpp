@@ -1,7 +1,13 @@
 #include "jitblockchain.h"
 
 #include <atomic>
+#ifdef _MSC_VER
 #include <intrin.h>
+#else
+#ifndef _ReturnAddress
+#define _ReturnAddress() __builtin_return_address(0)
+#endif
+#endif
 #include <thread>
 #include <functional>
 

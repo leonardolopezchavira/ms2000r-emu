@@ -496,7 +496,21 @@ bool DSP56362Emulator::initialize(uint32_t clockHz, uint32_t /*sampleRate*/)
 
     auto cfg = m_dsp->getJit().getConfig();
     cfg.dynamicFastInterrupts = true;                 // BUG104
-    if (const char* e = std::getenv("MS2K_DSPNOVOLATILE"); e && *e == '1') cfg.trackVolatilePMemory = false;   // measurement
+    // PERF-JIT-1 (2026-10-23): two JIT choices that do not change a single output sample (block_bench: 120 s with a
+    // program change every 2 s, output bit-identical either way) but decide how the machine behaves in time:
+    //  - trackVolatilePMemory OFF. Korg's MCU loads DSP routines into P memory on every program change. With the
+    //    library default every written P address stays "volatile" for the session - single-instruction blocks from
+    //    then on - so the per-sample path got slower with each program change (load 50 % -> 66 % over 58 changes)
+    //    and the rebuilds made spikes up to 128 ms. Off: flat ~57 %, worst block 7 ms. (The library's own note in
+    //    jitconfig.h says to turn it off for firmware that loads routines into P memory.)
+    //  - enableOptimizer OFF. The peephole optimizer is ~83 % of the time of the blocks compiled after a program
+    //    change (22 ms worst block -> 8 ms) and buys ~1 % in the steady state.
+    // MS2K_DSPVOLATILE=1 / MS2K_DSPOPT=1 = the library defaults (A/B).
+    cfg.trackVolatilePMemory = false;
+    cfg.enableOptimizer = false;
+    if (const char* e = std::getenv("MS2K_DSPVOLATILE"); e && *e == '1') cfg.trackVolatilePMemory = true;
+    if (const char* e = std::getenv("MS2K_DSPOPT"); e && *e == '1') cfg.enableOptimizer = true;
+    if (const char* e = std::getenv("MS2K_DSPNOVOLATILE"); e && *e == '1') cfg.trackVolatilePMemory = false;   // (older A/B name)
     if (const char* e = std::getenv("MS2K_DSPSTEP"); e && *e == '1') {
         cfg.maxInstructionsPerBlock = 1;              // diagnostics: one instruction per exec()
         printf("[DSP56362] MS2K_DSPSTEP=1: JIT blocks limited to one instruction (diagnostic mode)\n");

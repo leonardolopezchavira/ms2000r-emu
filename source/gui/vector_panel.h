@@ -15,6 +15,10 @@
 // VST3-2 (2026-09-28): no GUI library in here any more. The panel draws through a Backend (a handful of
 // primitives in pixels, and the mouse state of one interactive rectangle), so the standalone (ImGui,
 // vector_panel_imgui.h) and the plugin editor (JUCE) draw the SAME panel from this one layout.
+// VISUAL-1 (2026-10-24): the panel drawn as the unit looks - the R's sparkle-blue paint (a fine metal flake over a
+// light falloff), silver-grey print, black knurled knobs with a domed cap and a cream pointer, matte black keys with a
+// bevel and a soft shadow, domed red LEDs that glow, and the LCD recessed behind glass. Three primitives make it
+// (rectGrad, circleGrad, and the flake dots through rectFilled); a backend without the first two draws them flat.
 // LATCH (Tamas, 2026-09-28; every key since PWR-SW-1 - the service manual's [ON/OFF]+[1..5]/[REC] + Power ON test
 // modes): Shift+click on a key keeps that key held down until it is
 // clicked again - a chord on the pads, or EXIT held while GLOBAL is pressed (demo songs). A mouse has one
@@ -29,7 +33,10 @@
 
 namespace VPanel {
 
-constexpr float kW = 1834.0f, kH = 951.0f;
+// kPanelW: the manual's panel drawing (every layout x below is in it); VISUAL-1 adds the 19" rack ears either side,
+// so the drawn width kW is wider by two ears
+constexpr float kPanelW = 1834.0f, kEar = 64.0f;
+constexpr float kW = kPanelW + 2.0f * kEar, kH = 951.0f;
 
 struct V2 { float x, y; constexpr V2() : x(0), y(0) {} constexpr V2(float X, float Y) : x(X), y(Y) {} };
 
@@ -60,6 +67,11 @@ struct Backend {
     // What follows changes while the machine runs (LEDs, keys, pot pointers) - true - or is the printed
     // panel - false. A backend may keep the printed panel as a picture and redraw only the rest.
     virtual void layer(bool dynamic) { (void)dynamic; }
+    // VISUAL-1: a vertical linear gradient (top colour at a.y, bottom colour at b.y), and a radial one: `inner` at
+    // `focus`, `outer` at the distance r + |focus - c| from it (a light spot off the centre of a dome). Colours may
+    // carry alpha (a glow or a soft shadow fades out to alpha 0). Defaults: flat.
+    virtual void rectGrad(V2 a, V2 b, uint32_t top, uint32_t bottom, float rounding) { rectFilled(a, b, top, rounding); (void)bottom; }
+    virtual void circleGrad(V2 c, float r, uint32_t inner, uint32_t outer, V2 focus, int seg) { circleFilled(c, r, outer, seg); (void)inner; (void)focus; }
 };
 
 struct IO {
@@ -88,11 +100,25 @@ struct Ctx {
 };
 
 // colours
-inline uint32_t cPanel()  { return RGBA(44, 96, 114, 255); }   // the R's steel-teal (Tamas' photo)
-inline uint32_t cFrame()  { return RGBA(178, 204, 214, 255); }
-inline uint32_t cPrint()  { return RGBA(236, 242, 244, 255); }
-inline uint32_t cInvBg()  { return RGBA(206, 220, 226, 255); }
-inline uint32_t cInvFg()  { return RGBA(44, 96, 114, 255); }
+// VISUAL-1: read off photos of the R - a metallic blue (lighter at the top where the light falls), the print a
+// silver grey rather than white, the inverse labels grey with the panel's blue in them.
+inline uint32_t cPanel()    { return RGBA(41, 84, 114, 255); }    // the mean blue (flat backends, other pages)
+inline uint32_t cPanelTop() { return RGBA(58, 106, 140, 255); }
+inline uint32_t cPanelBot() { return RGBA(27, 60, 86, 255); }
+inline uint32_t cFrame()    { return RGBA(170, 192, 206, 150); }
+inline uint32_t cPrint()    { return RGBA(212, 220, 226, 255); }
+inline uint32_t cInvBg()    { return RGBA(178, 190, 198, 255); }
+inline uint32_t cInvFg()    { return RGBA(28, 58, 84, 255); }
+inline uint32_t withA(uint32_t c, unsigned a) { return (c & 0x00FFFFFFu) | (uint32_t(a > 255 ? 255 : a) << 24); }
+
+// a soft shadow under a rounded rectangle: a few widening, fading copies
+inline void softShadowRect(Backend* b, V2 a, V2 z, float r, float spread, float dy, unsigned alpha)
+{
+    for (int i = 3; i >= 1; --i) {
+        const float e = spread * float(i) / 3.0f;
+        b->rectFilled(V2(a.x - e, a.y - e + dy), V2(z.x + e, z.y + e + dy), RGBA(0, 0, 0, alpha / unsigned(i + 1)), r + e);
+    }
+}
 
 // text centred (align 0), left (-1) or right (+1) on x, top at y; size in panel units
 inline void text(const Ctx& c, float x, float y, const char* t, float size = 17.0f, int align = 0, bool inverse = false)
@@ -112,7 +138,7 @@ inline void text(const Ctx& c, float x, float y, const char* t, float size = 17.
 
 inline void frame(const Ctx& c, float x0, float y0, float x1, float y1)
 {
-    c.b->rect(c.P(x0, y0), c.P(x1, y1), cFrame(), 5.0f * c.s, 1.6f * c.s);
+    c.b->rect(c.P(x0, y0), c.P(x1, y1), cFrame(), 5.0f * c.s, 1.3f * c.s);
 }
 
 inline uint32_t ledCol(float r, float g)
@@ -126,10 +152,15 @@ inline void led(const Ctx& c, float x, float y, unsigned ls, unsigned ld, float 
     c.io->shown[ls][ld] = true;
     const float v = c.io->lit[ls][ld];
     const V2 p = c.P(x, y);
+    const float R = rad * c.s;
+    c.b->circleFilled(p, R + 1.6f * c.s, RGBA(10, 18, 24, 230), 24);                       // the hole in the panel
     c.b->layer(true);
-    if (v > 0.05f) c.b->circleFilled(p, (rad + 5.0f) * c.s, RGBAf(1.0f, 0.15f, 0.08f, 0.25f * v), 20);
-    c.b->circleFilled(p, rad * c.s, ledCol(v, 0), 20);
-    c.b->circle(p, rad * c.s, RGBA(15, 15, 15, 255), 20, 1.2f * c.s);
+    if (v > 0.05f) c.b->circleGrad(p, R * 3.4f, RGBAf(1.0f, 0.22f, 0.10f, 0.42f * v), RGBAf(1.0f, 0.15f, 0.08f, 0.0f), p, 32);   // glow
+    const V2 f(p.x - R * 0.30f, p.y - R * 0.35f);
+    c.b->circleGrad(p, R, v > 0.05f ? RGBAf(1.0f, 0.62f + 0.2f * v, 0.45f, 1.0f) : RGBA(132, 40, 34, 255),
+                    v > 0.05f ? ledCol(v, 0) : RGBA(52, 12, 12, 255), f, 24);              // the lens
+    c.b->circleGrad(V2(p.x - R * 0.32f, p.y - R * 0.38f), R * 0.42f, RGBA(255, 255, 255, v > 0.05f ? 150 : 90),
+                    RGBA(255, 255, 255, 0), V2(p.x - R * 0.32f, p.y - R * 0.38f), 16);     // the highlight on the dome
     c.b->layer(false);
 }
 
@@ -155,33 +186,45 @@ inline void key(Ctx& c, float cx, float cy, float w, float h, unsigned col, unsi
     float r = 0, g = 0; bool hasLed = false;
     if (ledLs >= 0) { c.io->shown[ledLs][ledLd] = true; r = c.io->lit[ledLs][ledLd]; hasLed = true; }
     if (gLs >= 0)   { c.io->shown[gLs][11] = c.io->shown[rLs][11] = true; g = c.io->lit[gLs][11]; r = c.io->lit[rLs][11]; hasLed = true; }
+    // the opening in the panel the key sits in (printed panel), then the key itself
+    const float rr = (st == kPad ? 5.0f : 3.5f) * c.s;
+    c.b->rectFilled(V2(a.x - 2.5f * c.s, a.y - 2.5f * c.s), V2(b.x + 2.5f * c.s, b.y + 2.5f * c.s), RGBA(9, 18, 26, 235), rr + 2.0f * c.s);
     c.b->layer(true);
-    const float rr = (st == kPad ? 5.0f : 3.5f) * c.s, sh = down ? 0.0f : 2.5f * c.s;
-    c.b->rectFilled(V2(a.x - 2 * c.s, a.y - 2 * c.s), V2(b.x + 2 * c.s + sh, b.y + 2 * c.s + sh), RGBA(12, 26, 32, 200), rr);  // shadow
+    const float dy = down ? 1.2f * c.s : 0.0f;                         // a pressed key sits lower
+    const V2 ka(a.x, a.y + dy), kb(b.x, b.y + dy);
+    if (!down) softShadowRect(c.b, ka, kb, rr, 3.0f * c.s, 2.5f * c.s, 150);
     struct F4 { float x, y, z, w; } face;
     switch (st) {
-    case kBlack: face = { 0.11f, 0.11f, 0.12f, 1 }; break;
-    case kGray:  face = { 0.78f, 0.79f, 0.80f, 1 }; break;
-    case kRed:   face = { 0.80f, 0.19f, 0.16f, 1 }; break;
+    case kBlack: face = { 0.12f, 0.12f, 0.13f, 1 }; break;
+    case kGray:  face = { 0.80f, 0.81f, 0.82f, 1 }; break;
+    case kRed:   face = { 0.82f, 0.20f, 0.16f, 1 }; break;
     default: {   // rubber pad: whitish, glowing red-pink by its LED's duty
         const float v = (std::min)(1.0f, r * 1.1f);
-        face = { 0.87f + 0.13f * v, 0.87f - 0.52f * v, 0.85f - 0.50f * v, 1 };
+        face = { 0.88f + 0.12f * v, 0.88f - 0.52f * v, 0.86f - 0.50f * v, 1 };
     } }
-    if (down) { face.x *= 0.88f; face.y *= 0.88f; face.z *= 0.88f; }
+    if (down) { face.x *= 0.86f; face.y *= 0.86f; face.z *= 0.86f; }
     else if (hov) { face.x = (std::min)(1.0f, face.x * 1.06f + 0.02f); face.y = (std::min)(1.0f, face.y * 1.06f + 0.02f); face.z = (std::min)(1.0f, face.z * 1.06f + 0.02f); }
-    c.b->rectFilled(a, b, RGBAf(face.x, face.y, face.z, face.w), rr);
-    c.b->rectFilled(V2(a.x + 2 * c.s, a.y + 2 * c.s), V2(b.x - 2 * c.s, a.y + (b.y - a.y) * 0.40f), RGBA(255, 255, 255, st == kBlack ? 14 : 34), rr);
-    c.b->rect(a, b, st == kBlack ? RGBA(0, 0, 0, 255) : RGBA(60, 64, 68, 255), rr, 1.0f * c.s);
+    // matte cap: lighter at the top edge, darker at the bottom (pressed: the other way round - it sits in shadow)
+    const float lt = 0.10f, dk = st == kBlack ? 0.45f : 0.16f;
+    auto shade = [&](float k) { return RGBAf((std::min)(1.0f, face.x * k + (k > 1 ? lt : 0)), (std::min)(1.0f, face.y * k + (k > 1 ? lt : 0)),
+                                             (std::min)(1.0f, face.z * k + (k > 1 ? lt : 0)), 1.0f); };
+    c.b->rectGrad(ka, kb, down ? shade(1.0f - dk * 0.6f) : shade(1.15f), down ? shade(1.0f) : shade(1.0f - dk), rr);
+    if (!down)   // the bevel: a thin light line along the top edge
+        c.b->line(V2(ka.x + rr, ka.y + 1.0f * c.s), V2(kb.x - rr, ka.y + 1.0f * c.s), RGBA(255, 255, 255, st == kBlack ? 46 : 150), 1.2f * c.s);
+    c.b->rect(ka, kb, st == kBlack ? RGBA(0, 0, 0, 255) : RGBA(50, 54, 58, 255), rr, 1.0f * c.s);
     if (st == kPad) {
-        if (r > 0.05f) c.b->rect(V2(a.x - 3 * c.s, a.y - 3 * c.s), V2(b.x + 3 * c.s, b.y + 3 * c.s),
-                                 RGBAf(1.0f, 0.25f, 0.2f, 0.35f * r), rr, 4.0f * c.s);
-    } else if (hasLed) {   // the LED slit: short, vertical, top centre
-        const float m = (a.x + b.x) * 0.5f, hw = 1.8f * c.s;
-        const V2 s0(m - hw, a.y + 3.0f * c.s), s1(m + hw, a.y + (b.y - a.y) * 0.34f);
+        if (r > 0.05f) {   // the whole pad lights from inside
+            const V2 m((ka.x + kb.x) * 0.5f, (ka.y + kb.y) * 0.5f);
+            c.b->circleGrad(m, (kb.x - ka.x) * 0.9f, RGBAf(1.0f, 0.25f, 0.2f, 0.30f * r), RGBAf(1.0f, 0.2f, 0.15f, 0.0f), m, 32);
+        }
+    } else if (hasLed) {   // the LED slit: short, vertical, top centre (it moves with the key)
+        const float m = (ka.x + kb.x) * 0.5f, hw = 1.8f * c.s;
+        const V2 s0(m - hw, ka.y + 3.0f * c.s), s1(m + hw, ka.y + (kb.y - ka.y) * 0.34f);
         const bool lit = r + g > 0.05f;
-        c.b->rectFilled(s0, s1, lit ? ledCol(r, g) : (st == kBlack ? RGBA(52, 30, 28, 255) : RGBA(120, 104, 102, 255)), 1.0f * c.s);
-        if (lit) c.b->rectFilled(V2(s0.x - 2.5f * c.s, s0.y - 1.5f * c.s), V2(s1.x + 2.5f * c.s, s1.y + 1.5f * c.s),
-                                 RGBAf(1.0f, 0.3f + 0.6f * g, 0.1f, 0.30f * (std::min)(1.0f, r + g)), 2.0f * c.s);
+        if (lit) c.b->circleGrad(V2(m, (s0.y + s1.y) * 0.5f), 11.0f * c.s, RGBAf(1.0f, 0.3f + 0.6f * g, 0.1f, 0.45f * (std::min)(1.0f, r + g)),
+                                 RGBAf(1.0f, 0.3f + 0.6f * g, 0.1f, 0.0f), V2(m, (s0.y + s1.y) * 0.5f), 24);
+        c.b->rectFilled(s0, s1, lit ? ledCol(r, g) : (st == kBlack ? RGBA(58, 26, 24, 255) : RGBA(120, 100, 98, 255)), 1.0f * c.s);
+        if (lit) c.b->rectFilled(V2(s0.x + 0.5f * c.s, s0.y + 0.5f * c.s), V2(s1.x - 0.5f * c.s, (s0.y + s1.y) * 0.5f), RGBA(255, 220, 190, 160), 0.8f * c.s);
     }
     if (lat)   // LATCH: an amber ring round a key the panel keeps held
         c.b->rect(V2(a.x - 5 * c.s, a.y - 5 * c.s), V2(b.x + 5 * c.s, b.y + 5 * c.s), RGBA(255, 190, 60, 235), rr + 2 * c.s, 2.5f * c.s);
@@ -205,23 +248,28 @@ inline bool pot(Ctx& c, float cx, float cy, float rad, uint16_t& v, bool detent,
     for (int i = 0; i < ticks; ++i) {   // the scale printed around the knob
         const float a = PI * (0.75f + 1.5f * float(i) / float(ticks - 1));
         const bool mid = detent && i == ticks / 2;
-        const float r0 = R * 1.12f, r1 = R * (mid ? 1.30f : 1.22f);
+        const float r0 = R * 1.14f, r1 = R * (mid ? 1.32f : 1.24f);
         c.b->line(V2(p.x + std::cos(a) * r0, p.y + std::sin(a) * r0), V2(p.x + std::cos(a) * r1, p.y + std::sin(a) * r1),
-                  cPrint(), (mid ? 2.2f : 1.3f) * c.s);
+                  withA(cPrint(), 210), (mid ? 2.2f : 1.3f) * c.s);
     }
-    c.b->circleFilled(V2(p.x + 1.5f * c.s, p.y + 2.5f * c.s), R, RGBA(10, 10, 12, 160), 40);   // shadow
-    c.b->circleFilled(p, R, RGBA(22, 22, 24, 255), 40);                                         // knurled skirt
-    for (int i = 0; i < 36; ++i) {
-        const float a = 2 * PI * i / 36.0f;
-        c.b->line(V2(p.x + std::cos(a) * R * 0.80f, p.y + std::sin(a) * R * 0.80f),
-                  V2(p.x + std::cos(a) * R * 0.98f, p.y + std::sin(a) * R * 0.98f), RGBA(55, 56, 60, 255), 1.0f * c.s);
+    // a black knurled knob: soft shadow on the panel, the skirt (lit from the top left), its ridges, the domed cap
+    c.b->circleGrad(V2(p.x + 2.0f * c.s, p.y + 4.0f * c.s), R * 1.28f, RGBA(0, 0, 0, 170), RGBA(0, 0, 0, 0), V2(p.x + 2.0f * c.s, p.y + 4.0f * c.s), 40);
+    c.b->circleGrad(p, R, RGBA(66, 66, 70, 255), RGBA(10, 10, 12, 255), V2(p.x - R * 0.45f, p.y - R * 0.55f), 48);
+    for (int i = 0; i < 40; ++i) {   // the ridges: light on the lit side, fading round to the shadow side
+        const float a = 2 * PI * i / 40.0f;
+        const float lit = 0.5f + 0.5f * std::cos(a - PI * 1.25f);
+        c.b->line(V2(p.x + std::cos(a) * R * 0.78f, p.y + std::sin(a) * R * 0.78f),
+                  V2(p.x + std::cos(a) * R * 0.97f, p.y + std::sin(a) * R * 0.97f), RGBAf(0.55f, 0.55f, 0.58f, 0.10f + 0.35f * lit), 1.0f * c.s);
     }
-    c.b->circleFilled(p, R * 0.74f, RGBA(44, 45, 49, 255), 40);                                 // cap
-    c.b->circle(p, R * 0.74f, RGBA(80, 82, 88, 255), 40, 1.2f * c.s);
+    c.b->circle(p, R * 0.74f, RGBA(0, 0, 0, 200), 40, 1.6f * c.s);                              // the step to the cap
+    c.b->circleGrad(p, R * 0.72f, RGBA(92, 92, 98, 255), RGBA(22, 22, 25, 255), V2(p.x - R * 0.30f, p.y - R * 0.38f), 40);
+    c.b->circleGrad(V2(p.x - R * 0.22f, p.y - R * 0.30f), R * 0.34f, RGBA(255, 255, 255, 46), RGBA(255, 255, 255, 0),
+                    V2(p.x - R * 0.22f, p.y - R * 0.30f), 24);                                   // the sheen on the dome
     const float a = PI * (0.75f + 1.5f * float(v) / 1023.0f);
     c.b->layer(true);
-    c.b->line(V2(p.x + std::cos(a) * R * 0.18f, p.y + std::sin(a) * R * 0.18f),
-              V2(p.x + std::cos(a) * R * 0.92f, p.y + std::sin(a) * R * 0.92f), RGBA(245, 245, 245, 255), 2.6f * c.s);
+    const V2 q0(p.x + std::cos(a) * R * 0.20f, p.y + std::sin(a) * R * 0.20f), q1(p.x + std::cos(a) * R * 0.95f, p.y + std::sin(a) * R * 0.95f);
+    c.b->line(V2(q0.x + 0.6f * c.s, q0.y + 0.9f * c.s), V2(q1.x + 0.6f * c.s, q1.y + 0.9f * c.s), RGBA(0, 0, 0, 150), 2.8f * c.s);   // its shadow
+    c.b->line(q0, q1, RGBA(236, 226, 198, 255), 2.6f * c.s);                                      // the cream pointer
     c.b->layer(false);
     return moved;
 }
@@ -244,9 +292,48 @@ inline bool floatPot(Ctx& c, float cx, float cy, float rad, float& f, const char
 inline void draw(IO& io, Backend& be, V2 pos, V2 avail)
 {
     Ctx c{ &be, pos, (std::min)(avail.x / kW, avail.y / kH), &io };
+    c.o.x += kEar * c.s;                                         // layout x = 0 is the panel's left edge, inside the left ear
     std::memset(io.shown, 0, sizeof(bool) * 8 * 12);
-    c.b->rectFilled(c.P(0, 0), c.P(kW, kH), cPanel(), 8.0f * c.s);
-    c.b->rect(c.P(0, 0), c.P(kW, kH), RGBA(90, 92, 98, 255), 8.0f * c.s, 2.0f * c.s);
+    // VISUAL-1: the painted metal - a light falloff from the top, a fine flake of light and dark dots (a fixed
+    // pattern, so it never moves), a sheen near the top edge and a rim
+    // one faceplate, ears included, as the unit is made
+    const float x0 = -kEar, x1 = kPanelW + kEar;
+    c.b->rectFilled(V2(c.P(x0, 0).x - 1 * c.s, c.P(x0, 0).y - 1 * c.s), V2(c.P(x1, kH).x + 1 * c.s, c.P(x1, kH).y + 3 * c.s), RGBA(4, 8, 12, 255), 7.0f * c.s);
+    c.b->rectGrad(c.P(x0, 0), c.P(x1, kH), cPanelTop(), cPanelBot(), 6.0f * c.s);
+    {
+        uint32_t seed = 0x2000u;
+        const float fs = (std::max)(1.0f, 1.1f * c.s);
+        for (int i = 0; i < 9600; ++i) {
+            seed = seed * 1664525u + 1013904223u; const float fx = x0 + float(seed >> 8) / 16777216.0f * (x1 - x0);
+            seed = seed * 1664525u + 1013904223u; const float fy = float(seed >> 8) / 16777216.0f * kH;
+            seed = seed * 1664525u + 1013904223u; const unsigned k = seed >> 24;
+            const V2 q = c.P(fx, fy);
+            c.b->rectFilled(q, V2(q.x + fs, q.y + fs), (k & 1) ? RGBA(190, 220, 255, 14 + (k >> 3) % 26) : RGBA(0, 10, 20, 18 + (k >> 3) % 22), 0.0f);
+        }
+    }
+    c.b->rectGrad(c.P(x0, 0), c.P(x1, 160), RGBA(255, 255, 255, 22), RGBA(255, 255, 255, 0), 6.0f * c.s);
+    c.b->rect(c.P(x0, 0), c.P(x1, kH), RGBA(130, 160, 185, 130), 6.0f * c.s, 1.2f * c.s);
+    // the rack ears: a bend line where the ear meets the front, and two screws each in their oval slots
+    for (const float ex : { -kEar, kPanelW }) {
+        const float ec = ex + kEar * 0.5f;
+        const float bend = ex < 0 ? -6.0f : kPanelW + 6.0f;
+        c.b->line(c.P(bend, 4), c.P(bend, kH - 4), RGBA(0, 12, 24, 90), 2.0f * c.s);
+        c.b->line(c.P(bend + 2.0f, 4), c.P(bend + 2.0f, kH - 4), RGBA(255, 255, 255, 22), 1.0f * c.s);
+        for (const float ey : { 70.0f, kH - 70.0f }) {
+            const V2 sa = c.P(ec - 14.0f, ey - 10.0f), sb = c.P(ec + 14.0f, ey + 10.0f);
+            c.b->rectFilled(sa, sb, RGBA(6, 12, 18, 255), 10.0f * c.s);                       // the slot
+            const V2 sp = c.P(ec + (ex < 0 ? 4.0f : -4.0f), ey), sf(sp.x - 3.5f * c.s, sp.y - 4.5f * c.s);
+            c.b->circleGrad(V2(sp.x + 1.0f * c.s, sp.y + 2.0f * c.s), 12.5f * c.s, RGBA(0, 0, 0, 160), RGBA(0, 0, 0, 0), V2(sp.x + 1.0f * c.s, sp.y + 2.0f * c.s), 24);
+            c.b->circleGrad(sp, 10.0f * c.s, RGBA(196, 200, 206, 255), RGBA(70, 74, 82, 255), sf, 28);    // pan head, brushed steel
+            c.b->circle(sp, 10.0f * c.s, RGBA(24, 28, 34, 220), 28, 0.8f * c.s);
+            const float k = 4.2f * c.s;                                                         // the Phillips recess
+            c.b->line(V2(sp.x - k, sp.y), V2(sp.x + k, sp.y), RGBA(38, 42, 48, 230), 1.7f * c.s);
+            c.b->line(V2(sp.x, sp.y - k), V2(sp.x, sp.y + k), RGBA(38, 42, 48, 230), 1.7f * c.s);
+        }
+    }
+    // the model name where the unit has its lettering (plain type: no maker's logo)
+    text(c, 1186, 40, "MS2000R", 64);
+    text(c, 1186, 112, "ANALOG MODELING SYNTHESIZER", 15);
 
     // ---------------- section frames and headers ----------------
     frame(c, 10, 32, 205, 178);   text(c, 107, 8, "AUDIO IN", 20);
@@ -282,8 +369,11 @@ inline void draw(IO& io, Backend& be, V2 pos, V2 avail)
     if (floatPot(c, 157, 122, 22, *io.in2, "##in2")) io.stageChanged = true;
     if (floatPot(c, 105, 268, 22, *io.volume, "##vol")) io.volumeChanged = true;
     text(c, 34, 288, "POWER OFF", 11, 0); text(c, 150, 288, "10", 11, 0);
-    c.b->circle(c.P(107, 390), 30 * c.s, cPrint(), 40, 2.0f * c.s);
-    c.b->circleFilled(c.P(107, 390), 18 * c.s, RGBA(12, 12, 14, 255), 32);
+    c.b->circle(c.P(107, 390), 34 * c.s, withA(cPrint(), 200), 40, 1.6f * c.s);
+    c.b->circleGrad(c.P(109, 394), 31 * c.s, RGBA(0, 0, 0, 150), RGBA(0, 0, 0, 0), c.P(109, 394), 32);
+    c.b->circleGrad(c.P(107, 390), 27 * c.s, RGBA(240, 242, 246, 255), RGBA(92, 96, 104, 255), c.P(99, 380), 40);   // chrome nut
+    c.b->circle(c.P(107, 390), 27 * c.s, RGBA(30, 34, 40, 220), 40, 1.0f * c.s);
+    c.b->circleGrad(c.P(107, 390), 16 * c.s, RGBA(40, 42, 46, 255), RGBA(4, 4, 6, 255), c.P(112, 396), 32);       // the hole
     c.b->rectFilled(c.P(14, 447), c.P(58, 459), cInvBg()); text(c, 66, 446, ": VOCODER PARAMETER", 13, -1);
 
     // ---------------- OSCILLATOR 1 ----------------
@@ -393,8 +483,14 @@ inline void draw(IO& io, Backend& be, V2 pos, V2 avail)
     key(c, 1352, 395, 70, 30, 2, 1, "##arptype", kBlack);
 
     // ---------------- LCD and its keys ----------------
-    c.b->rectFilled(c.P(1462, 50), c.P(1792, 164), RGBA(14, 16, 18, 255), 5 * c.s);   // bezel
+    softShadowRect(c.b, c.P(1462, 50), c.P(1792, 164), 6 * c.s, 3 * c.s, 2 * c.s, 120);
+    c.b->rectGrad(c.P(1462, 50), c.P(1792, 164), RGBA(40, 42, 46, 255), RGBA(10, 11, 12, 255), 6 * c.s);   // bezel
+    c.b->rect(c.P(1462, 50), c.P(1792, 164), RGBA(90, 96, 104, 160), 6 * c.s, 1.0f * c.s);
     be.lcd(c.P(1474, 62), c.P(1780, 152));                                                    // backlit glass
+    c.b->layer(true);   // the glass over it: shade under the bezel's top edge, a reflection across the top
+    c.b->rectGrad(c.P(1474, 62), c.P(1780, 72), RGBA(0, 0, 0, 90), RGBA(0, 0, 0, 0), 2 * c.s);
+    c.b->rectGrad(c.P(1474, 62), c.P(1780, 104), RGBA(255, 255, 255, 40), RGBA(255, 255, 255, 0), 2 * c.s);
+    c.b->layer(false);
     led(c, 1387, 123, 4, 7);
     text(c, 1548, 178, "CURSOR", 14); text(c, 1665, 192, "- / NO", 14); text(c, 1745, 192, "+ / YES", 14);
     text(c, 1510, 192, "<", 16); text(c, 1585, 192, ">", 16);
