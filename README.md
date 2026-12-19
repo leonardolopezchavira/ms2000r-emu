@@ -1,195 +1,264 @@
-# ms2000r-emu  (v0.9.8)
+# ms2000r-emu: macOS fork
 
-> **About this fork.** It is the original emulator with changes for **macOS on Apple Silicon**:
->
-> - **Build fixes** for arm64.
-> - **An engine thread for the plugin.** It runs at 48 kHz with 128-sample buffers without crackles, with the latency
->   reported to the host.
-> - **Faster DSP code generation**, with bit-identical audio.
-> - **A hardware-style panel.**
-> - **A minimum of macOS 11.**
->
-> [MODIFICATIONS.md](MODIFICATIONS.md) lists them all. Like the original, it contains **no firmware**: you need dumps
-> from your own unit.
+This repository is a fork of [ms2000r-emu](https://github.com/Tuth/ms2000r-emu) by Tamás Bársony (Tuth). The
+fork starts at version 0.9.8 (commit `b5a5e5c`). It adds changes for Macs with Apple Silicon.
 
-A hardware-level emulator of the **KORG MS2000R** (rack version of the MS2000 analog-modeling synthesizer):
-the H8S/2350 main CPU runs the original firmware instruction by instruction, and the DSP56362 runs the
-original DSP code on the dsp56300 emulator library. Nothing of the synth engine is re-implemented - the sound
-comes from the machine's own code.
+This document gives only the changes in this fork. For all other data about the emulator, refer to the
+[original project](https://github.com/Tuth/ms2000r-emu).
 
-Standalone application (Windows and macOS, ImGui) with the full MS2000R front panel, and a VST3 instrument plugin (JUCE; on macOS also an Audio Unit).
+This documentation follows the ASD-STE100 Simplified Technical English standard.
 
-## Status
+## Contents
 
-- The firmware boots and runs: programs, the vocoder, the arpeggiator, the motion/mod sequencer, the demo songs,
-  MIDI IN and MIDI OUT (knob moves send CCs), Global and program WRITE (the flash is emulated, non-volatile).
-- Front panel: all 32 knobs, the switch matrix, the LED matrix (as the firmware multiplexes it) and the 16x2 LCD
-  including its custom characters. Shift+click on any key keeps it held until clicked again (chords, EXIT+GLOBAL,
-  the service manual's power-on key combinations).
-- Output: the AK4522 DAC's digital filter and the line-output coupling (KOD-A30413), and the POWER/VOLUME pot as the
-  real 10 kOhm linear Master VR loaded by the next stage. At its minimum the pot's switch turns the machine off
-  (dark panel, the flash is kept); turning it up is a cold boot with the held keys down. Plugin Settings can disable
-  the switch, so a DAW fade to 0 keeps the machine running. The standalone has the same switch (its VOLUME pot or
-  slider) and the same pot law. An Output boost of 0..+12 dB (1 dB steps) after the pot: plugin Settings, standalone
-  slider - at 0 dB the output is unchanged.
-- DAW automation (plugin): 59 host parameters, each one a PHYSICAL control - the 32 pots, POWER/VOLUME, AUDIO IN 1/2,
-  IN 2 MIC/LINE and 23 sound/performance keys (momentary, 1 = held). An automated pot is a hand on the pot: the
-  firmware reads it and sends its own CCs as on the unit; the plugin never makes MIDI from a parameter, and nothing
-  the machine does moves a parameter (the pots are not motorised) - so automation and MIDI CC tracks never fight.
-  Mouse moves on the panel are recorded in Write/Touch mode.
-- **MS2000 Flash Tool** (Windows, in the release zip): reads the complete 1 MB flash of your own MS2000 / MS2000R over
-  MIDI - the `flash.bin` this emulator needs - with unknown-technologies' flash dump, installed through the unit's own
-  update mode from KORG's v1.07 updater file. **Never with an MS2000B / MS2000BR.** See
-  [source/tools/flashdump/README.md](source/tools/flashdump/README.md) and [docs/ipl_protocol.md](docs/ipl_protocol.md).
-- Audio In 1/2 (vocoder, OSC1 AUDIO IN) through a model of the input stage and the AK4522 codec.
-- .syx: load a bank or program file into the machine and save all 128 programs as .syx (standalone: the buttons
-  under the panel; plugin: Settings). The file goes into the emulated MIDI IN and the firmware itself stores it,
-  as the real unit does from an editor; its DATA LOAD COMPLETED / ERROR answer is shown.
-- Plugin extras: a Library page (open a .syx, click a program to hear it - it goes into the edit buffer, the memory is
-  not changed); the host tempo as MIDI clock and the host transport as Start/Stop (GLOBAL: MIDI Clock = Ext, the
-  arpeggiator starts on beat 1 with the host); Settings -> "Choose the MS2000 folder...".
-- "Knobs show the program" (plugin Settings, standalone checkbox): the pots are drawn where the program being
-  edited has its values (read from the machine's edit buffer); turning one takes over from there without a jump.
-- VST3 (phase 2): the panel in the plugin window; the machine's state (knob positions, settings and the written
-  flash sectors) is saved in the host project.
-- Several plugin instances in one host: the plugin bundle carries the engine as
-  `Contents\Resources\MS2000R_engine.dll`; every instance after the first runs from its own copy of it in
-  `%TEMP%\MS2000R_engines` (removed when the host unloads the plugin), so each instance is a separate machine.
+- [What the emulator is](#what-the-emulator-is)
+- [What this fork changes](#what-this-fork-changes)
+- [Requirements](#requirements)
+- [Firmware and ROM files](#firmware-and-rom-files)
+- [Build the app and the plugins](#build-the-app-and-the-plugins)
+- [Install the app and the plugins](#install-the-app-and-the-plugins)
+- [Set the plugin engine](#set-the-plugin-engine)
+- [Test the engine thread](#test-the-engine-thread)
+- [Credits](#credits)
+- [License](#license)
 
-Known limits: the GUI and the plugin run on Windows and macOS (VST3, and AU on macOS); Linux has a headless build (see below). VSTHost stops calling a plugin that sends SysEx to it (e.g. on leaving the demo songs):
-switch off "MIDI OUT SysEx -> host" in the plugin's Settings there. The emulator needs a recent CPU - it runs about 2x real time on a current desktop; the plugin runs at
-96 kHz with a 128-sample buffer (measured: 0.62 ms median, 0.96 ms worst per 1.33 ms block after the boot).
-Next: a preset library page.
+## What the emulator is
 
-## Download
+The emulator is a software copy of the KORG MS2000R synthesizer. It operates the original firmware of the unit.
+It does not make a new model of the sound engine.
 
-Windows builds are on the [Releases](../../releases) page: `ms2000_emulator.exe` with its two launchers and the
-`MS2000R.vst3` plugin. Put your ROM files (below) beside the exe, or in a folder above it, and start
-`MS2000R.bat` (or `MS2000R (log).bat` to get `ms2000_gui.log` for a bug report). Copy `MS2000R.vst3` to your
-VST3 folder (usually `C:\Program Files\Common Files\VST3`); on its first start open Settings -> "Choose the
-MS2000 folder..." and pick the folder with the ROMs (remembered in `%APPDATA%\MS2000R\home.txt`). The Microsoft Visual C++ 2015-2022 x64 runtime is needed.
+The original project has a standalone app for Windows and a VST3 plugin. It also has a macOS port by Jorge
+Vazquez (pull request #5), with a standalone app, a VST3 plugin and an Audio Unit plugin. This fork adds changes
+to that macOS port.
 
-## What you need - NOT included
+## What this fork changes
 
-This repository contains **no firmware, no ROM and no manual**. You need dumps from your own hardware:
+[MODIFICATIONS.md](MODIFICATIONS.md) gives the full list of changes, with dates and file names.
 
-The working folder is found by itself: `MS2K_HOME` if set, else the current folder if it holds the two required ROMs,
-else the exe's (or the plugin's) folder or the first folder above it that holds them. Settings (`thin_gui.ini`), the
-machine's memory and `recordings\` are kept there.
-
-| file (in the working folder) | what | required |
+| Area | Change | Result |
 |---|---|---|
-| `flash.bin` | the MS2000R main flash (1 MB, MBM29LV800BA) | yes |
-| `boot-362.bin` | the DSP56362 boot ROM (768 bytes = 192 words x 4, little endian), **beside `flash.bin` or in its `full FW` subfolder** (both work since v0.9.8); the widely shared dump works - its two known bad words are corrected in memory. A corrected `boot-362.ms2000.bin` is used first if present | yes (no sound without it) |
-| `hd44780_a00.bin` | the LCD controller's character generator ROM (4096 bytes), beside `flash.bin` or in `full FW` | no (the LCD falls back to text) |
+| Build | Corrections for the arm64 processor in the dsp56300 library | The code compiles on Apple Silicon. The app does not crash when it starts. |
+| Plugin engine | A new engine thread operates the emulator before the host asks for the audio | The plugin plays at 48 kHz with 128-sample buffers without dropouts. |
+| DSP code | Two settings of the DSP code generator are off. A part of the code generator is ported to arm64. | Program changes cause smaller CPU peaks. The audio is the same, bit for bit. |
+| macOS app | A new icon, a correction for the working folder, and macOS 11 as the minimum version | The app finds the LCD font and keeps its settings. The app operates on macOS 11 and later. |
+| Panel | A new design for the front panel | The panel looks like the hardware unit. |
+| Tools | Scripts to build, install and share the app and the plugins | Refer to [tools/macos/README.md](tools/macos/README.md). |
 
-If something is missing, the console / the plugin's panel names the missing file and the folder it looked in.
-The release zip has a `ROMS - READ ME.txt` with the same instructions.
+## Requirements
 
-The emulator never writes `flash.bin`: what the firmware writes (WRITE) goes to `ms2000_flash_state.bin` /
-`.sectors` beside it (standalone) or into the host project (plugin).
+To use the app and the plugins, you must have:
 
-## Build (Windows)
+- A Mac with Apple Silicon (M1 or later).
+- macOS 11 or later.
+- The firmware and ROM files from your own unit. Refer to [Firmware and ROM files](#firmware-and-rom-files).
 
-Visual Studio 2022, CMake 3.16+, [vcpkg](https://github.com/microsoft/vcpkg) with `VCPKG_ROOT` set (ImGui comes
-from `vcpkg.json`).
+To build the app and the plugins, you must also have:
 
-```
-cmake -S . -B build -G "Visual Studio 17 2022"
-cmake --build build --config Release --target ms2000_emulator
-build\Release\ms2000_emulator.exe --gui
-```
+- The Xcode Command Line Tools.
+- CMake 3.16 or later.
+- Ninja.
+- A connection to the internet. The build downloads JUCE, Dear ImGui and GLFW.
 
-`dist\MS2000R.bat` and `dist\MS2000R (log).bat` are the launchers to put beside the exe.
+## Firmware and ROM files
 
-## Build (Linux, headless)
+**This repository contains no firmware and no ROM files.** You must use dumps from your own MS2000 or MS2000R.
 
-The standalone builds headless with GCC 13 or Clang (no GUI, no plugin): CMake 3.16+, Ninja, and the ALSA headers
-(`libasound2-dev`). The CPU needs AVX2, as on Windows.
+Put these files in one folder:
 
-```
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target ms2000_emulator
-cd <folder with the ROMs> && <repo>/build/ms2000_emulator --headless --selftest-full
-MS2K_MIDIIN="2:C008;2.3:903C64;3.8:803C00" <repo>/build/ms2000_emulator --headless --quiet-boot --duration 6 --render-test out.wav
-```
+| File | Function | Necessary |
+|---|---|---|
+| `flash.bin` | The main flash memory of the MS2000R (1 MB) | Yes |
+| `boot-362.bin` | The boot ROM of the DSP56362. Put it next to `flash.bin` or in a `full FW` subfolder. | Yes |
+| `hd44780_a00.bin` | The character ROM of the LCD controller. Put it next to `flash.bin` or in `full FW`. | No |
 
-`MS2K_MIDIIN` schedules MIDI IN bytes at MCU seconds (`t:hex;t:hex`); `--render-test` writes the DSP's frames
-as a 32-bit WAV. `ctest` in the build folder runs the test suite.
+For more data about these files, refer to the [original README](https://github.com/Tuth/ms2000r-emu#readme).
 
-## Build (macOS)
+When the app starts for the first time, it asks for the folder. It keeps the folder in
+`~/Library/Application Support/MS2000R/home.txt`. The app also finds `~/Documents/MS2000R` automatically.
 
-Apple Silicon builds natively (the DSP runs on the dsp56300 library's ARM64 JIT; its output is bit-identical to the
-x64 build). Xcode Command Line Tools, CMake 3.16+ and Ninja (`brew install cmake ninja`); ImGui and GLFW are fetched
-at configure time. If the repository is in a folder iCloud syncs (Desktop, Documents), give the build folder a name
-ending in `.nosync`: iCloud makes "name 2" copies of files a build rewrites, and the build then fails on them.
+The plugins look for the folder in the sequence that follows:
 
-```
-cmake -S . -B build.nosync -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build.nosync --target MS2000R_app
-```
+1. The folder in the `MS2K_HOME` environment variable.
+2. The folder that you selected in the plugin with **Settings > Choose the MS2000 folder**.
+3. `~/Documents/MS2000R`.
+4. The folders above the plugin.
 
-`build.nosync/MS2000R.app` is the standalone with the front panel (GLFW + Metal). Put it in the folder with the ROMs, or
-anywhere - on its first start it asks for that folder and remembers it
-(`~/Library/Application Support/MS2000R/home.txt`); `~/Documents/MS2000R` is found by itself. Its output goes to
-`ms2000_gui.log` there. From a terminal the same executable runs headless:
+## Build the app and the plugins
 
-```
-cd <folder with the ROMs> && <repo>/build.nosync/ms2000_emulator --headless --selftest-full
-<repo>/build.nosync/ms2000_emulator --gui
-<repo>/build.nosync/ms2000_emulator --list-midi
-<repo>/build.nosync/ms2000_emulator --play --midi-in "<part of a MIDI port's name>" --midi-out "<part of a name>"
-```
+> **CAUTION:** Use a source path that has no spaces. The build files cannot use a path with spaces.
 
-`--play` runs the machine on the default audio output without the panel (`--audio-device <name>` picks another,
-`--volume 0..1` is the VOLUME pot, default 0.7) until Ctrl+C; every panel pot stands at its centre. The firmware
-boots in about 3 s, muted - a note sent before that is not heard (the `MS2K_MIDIIN` example above plays during the
-boot; use `4.0:903C64;6.0:803C00` with `--duration 8`). AUDIO IN 1/2 (vocoder, OSC1 AUDIO IN) are chosen in the GUI: an
-interface with more than two inputs is listed as stereo pairs ("IN 3-4"), and macOS asks once for the microphone
-permission.
-`-DCMAKE_OSX_ARCHITECTURES=x86_64` builds the x64 version, which runs under Rosetta 2.
+> **CAUTION:** If iCloud synchronizes the source folder, use a build folder name that ends with `.nosync`. If you do
+> not do this, iCloud makes copies of the build files and the build stops.
 
-The plugin, VST3 and Audio Unit (JUCE is fetched at configure time; the pinned JUCE is patched for the macOS 15+
-SDK, `cmake/macos/juce_patch.cmake`):
+1. Install the Xcode Command Line Tools:
 
-```
-cmake -S . -B build_vst.nosync -G Ninja -DCMAKE_BUILD_TYPE=Release -DMS2K_BUILD_VST3=ON
-cmake --build build_vst.nosync --target MS2000R_Shim MS2000R_AUShim
-cp -R build_vst.nosync/VST3_multi/MS2000R.vst3 ~/Library/Audio/Plug-Ins/VST3/
-cp -R build_vst.nosync/AU_multi/MS2000R.component ~/Library/Audio/Plug-Ins/Components/
-```
+   ```
+   xcode-select --install
+   ```
 
-Both bundles carry a loader module and the engine, as on Windows: every instance after the first runs from its own
-copy of the engine in `$TMPDIR`, so several instances in one host are separate machines (AU: Logic, GarageBand).
-They are ad-hoc signed - fine for your own builds; to pass them to other Macs they need a Developer ID signature
-and notarization. The plugin finds the MS2000 folder as on Windows (`MS2K_HOME`, the folder chosen in Settings,
-`~/Documents/MS2000R`, the folders above the plugin).
+2. Install CMake and Ninja:
 
-VST3 plugin (JUCE is fetched at configure time):
+   ```
+   brew install cmake ninja
+   ```
 
-```
-cmake -S . -B build_vst -G "Visual Studio 17 2022" -DMS2K_BUILD_VST3=ON
-cmake --build build_vst --config Release --target MS2000R_Shim
-```
+3. Go to the source folder.
 
-The finished plugin bundle is `build_vst\VST3_multi\MS2000R.vst3` (the loader module plus the engine).
+4. Build the standalone app:
 
-The plugin looks for the folder holding `flash.bin` in `MS2K_HOME`, then `Documents\MS2000R`, then the folders
-above the plugin binary.
+   ```
+   cmake -S . -B build.nosync -G Ninja -DCMAKE_BUILD_TYPE=Release
+   cmake --build build.nosync --target MS2000R_app
+   ```
+
+5. Build the VST3 plugin and the Audio Unit plugin:
+
+   ```
+   cmake -S . -B build_vst.nosync -G Ninja -DCMAKE_BUILD_TYPE=Release -DMS2K_BUILD_VST3=ON
+   cmake --build build_vst.nosync --target MS2000R_Shim MS2000R_AUShim
+   ```
+
+The build makes these files:
+
+| File | Function |
+|---|---|
+| `build.nosync/MS2000R.app` | The standalone app with the front panel |
+| `build_vst.nosync/VST3_multi/MS2000R.vst3` | The VST3 plugin |
+| `build_vst.nosync/AU_multi/MS2000R.component` | The Audio Unit plugin |
+
+The build sets macOS 11 as the minimum version. To use a different version, set `CMAKE_OSX_DEPLOYMENT_TARGET` when
+you configure the build.
+
+## Install the app and the plugins
+
+1. Copy the app to your Applications folder:
+
+   ```
+   cp -R build.nosync/MS2000R.app ~/Applications/
+   ```
+
+2. Copy the VST3 plugin to your VST3 folder:
+
+   ```
+   cp -R build_vst.nosync/VST3_multi/MS2000R.vst3 ~/Library/Audio/Plug-Ins/VST3/
+   ```
+
+3. Copy the Audio Unit plugin to your Components folder:
+
+   ```
+   cp -R build_vst.nosync/AU_multi/MS2000R.component ~/Library/Audio/Plug-Ins/Components/
+   ```
+
+4. Start your DAW again, and scan for new plugins.
+
+You can also use the scripts in `tools/macos`. Refer to [tools/macos/README.md](tools/macos/README.md).
+
+> **NOTE:** The build signs the app and the plugins ad hoc. This signature is satisfactory on the Mac that built
+> them. To use them on a different Mac, refer to `make_share_folder.command` in
+> [tools/macos/README.md](tools/macos/README.md).
+
+## Set the plugin engine
+
+The plugin can operate the emulator on a separate engine thread. The engine thread calculates the audio before the
+host asks for it. The plugin tells the host the latency that this causes. The host can then align the audio with
+other tracks.
+
+The audio from the engine thread is the same as the audio from the host thread. The only difference is the latency.
+
+To set the engine:
+
+1. Open the plugin window.
+2. Select **Settings**.
+3. Select an engine setting from the engine list.
+4. Stop and start the audio in your host. The new setting applies when the host starts the audio again.
+
+| Setting | Latency | Use |
+|---|---|---|
+| Engine in the host's audio thread | None | Use this setting if your Mac has sufficient CPU power for your buffer size. |
+| Engine thread, auto | Approximately 5 ms | This is the recommended setting. |
+| Engine thread, 1 to 4 blocks ahead | 1 to 4 host buffers | Use more blocks if you hear dropouts. More blocks cause more latency. |
+
+The auto setting uses the smallest number of host buffers that gives a minimum of 5 ms. At 48 kHz, it uses these
+values:
+
+| Buffer size | Buffers | Latency |
+|---|---|---|
+| 64 samples | 4 | 5.3 ms |
+| 128 samples | 2 | 5.3 ms |
+| 256 samples or more | 1 | 1 buffer |
+
+The **Settings** page also shows the load of the engine thread, the number of late frames, and the latency.
+
+### Environment variables for tests
+
+These variables are for tests only. They change the engine or the DSP code generator.
+
+| Variable | Function |
+|---|---|
+| `MS2K_ENGINEBLOCKS=<n>` | Sets the engine. `0` is the host thread. `-1` is auto. `1` to `8` is the number of blocks. |
+| `MS2K_DSPVOLATILE=1` | Sets `trackVolatilePMemory` to on (the dsp56300 library default). |
+| `MS2K_DSPOPT=1` | Sets `enableOptimizer` to on (the dsp56300 library default). |
+
+## Test the engine thread
+
+This fork adds two test programs:
+
+| Program | Function |
+|---|---|
+| `test_block_pipeline` | A unit test. It makes sure that each sample and each MIDI event comes out after the correct latency. |
+| `block_bench` | A benchmark. It operates the emulator as a plugin host does and measures the time of each block. |
+
+To do the unit test:
+
+1. Build the test:
+
+   ```
+   cmake --build build.nosync --target test_block_pipeline
+   ```
+
+2. Go to the build folder:
+
+   ```
+   cd build.nosync
+   ```
+
+3. Start the test with CTest:
+
+   ```
+   ctest -R BLOCK_pipeline
+   ```
+
+To do the benchmark:
+
+1. Build the benchmark:
+
+   ```
+   cmake --build build.nosync --target block_bench
+   ```
+
+2. Go to the folder that contains the ROM files.
+
+3. Start the benchmark:
+
+   ```
+   <repo>/build.nosync/block_bench <sync|async> <latency frames> <seconds> <block size> <out.f32> [realtime 0/1]
+   ```
+
+The `sync` mode operates the emulator on the calling thread. The `async` mode operates the emulator on the engine
+thread. The benchmark writes the audio to `<out.f32>`. You can compare the audio from two modes bit for bit.
 
 ## Credits
 
-- Written by **Claude** (Anthropic's AI), in a long collaboration with **Tamás Bársony (Tuth)**, who owns the
-  hardware, directed the work, tested it by ear against the real unit and supplied the photos, manuals and dumps
-  it was measured against.
-- The DSP56300 emulation is **dsp56300 by The Usual Suspects (TUS)** from the
-  [gearmulator](https://github.com/dsp56300/gearmulator) project - without it there would be no sound. A patched
-  copy is in `external/dsp56300`; the changes are in `patches/dsp56300`.
-- Thanks to **Unknown Technologies** for the help, the discussions and the bug reports.
-- JUCE (via the dsp56300/JUCE fork) for the plugin, Dear ImGui for the standalone GUI.
+- **Tamás Bársony (Tuth)** and **Claude** (Anthropic) wrote the original emulator. Refer to the
+  [original project](https://github.com/Tuth/ms2000r-emu) for all credits.
+- **Jorge Vazquez** wrote the macOS port in the original project.
+- **Leonardo Lopez Chavira** made the changes in this fork, with Claude.
+- **The Usual Suspects (TUS)** wrote the dsp56300 emulator library, from the
+  [gearmulator](https://github.com/dsp56300/gearmulator) project.
 
 ## License
 
-GPL-3.0 (see `LICENSE.md`), as the dsp56300 library it is built on.
+This program is free software under the GNU General Public License v3 (GPL-3.0). Refer to [LICENSE.md](LICENSE.md).
+This program comes with no warranty.
 
-KORG and MS2000 are trademarks of KORG Inc. This project is not affiliated with or endorsed by KORG.
+KORG and MS2000 are trademarks of KORG Inc. This project has no affiliation with KORG Inc. KORG Inc. does not
+endorse this project.
