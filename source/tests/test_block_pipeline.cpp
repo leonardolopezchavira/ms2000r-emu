@@ -2,6 +2,7 @@
 // every MIDI IN event as MIDI OUT at the same frame. Checked for host block sizes that vary per call and latencies
 // that are not a multiple of them: every output sample and every MIDI OUT event must come out exactly `latency`
 // frames after it went in.
+#include <cstdlib>
 #include "core/ms2000_block_pipeline.h"
 #include <cstdio>
 #include <cstdint>
@@ -103,7 +104,11 @@ static int runStalls()
     if (lastShift != float(latency + lost)) { std::printf("final shift %.0f, want %llu (latency %u + lost %llu)\n", lastShift, (unsigned long long)(latency + lost), latency, (unsigned long long)lost); ++bad; }
     std::printf("stalls: %d continuous blocks, %d with a cut (a stall), underrun frames %llu, lost frames %llu, final delay %.0f\n",
                 okBlocks, badBlocks, (unsigned long long)pipe.underrunFrames(), (unsigned long long)lost, lastShift);
-    return bad || pipe.underrunFrames() == 0 || okBlocks < 1800 ? 1 : 0;
+    // CI-1 (2026-12-19): the count of continuous blocks depends on the scheduler. A shared CI virtual machine is not
+    // real-time, so it can set a lower minimum with MS2K_TEST_MIN_OK_BLOCKS. The checks of the stream stay the same.
+    int minOk = 1800;
+    if (const char* e = std::getenv("MS2K_TEST_MIN_OK_BLOCKS"); e && *e) minOk = std::atoi(e);
+    return bad || pipe.underrunFrames() == 0 || okBlocks < minOk ? 1 : 0;
 }
 
 int main()

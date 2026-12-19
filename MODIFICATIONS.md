@@ -81,6 +81,9 @@ These changes let the plugin play at 48 kHz with 128-sample buffers.
   `READ ME.txt` and the license.
 - The script stops if it finds a firmware or ROM file in the DMG.
 - A tag that starts with `v` makes a GitHub release with the DMG.
+- In `source/tests/test_block_pipeline.cpp`, the variable `MS2K_TEST_MIN_OK_BLOCKS` sets the minimum number of
+  continuous blocks in the stall test. The default is 1800. The workflow sets 1600, because a CI virtual machine is
+  not real-time.
 
 ## Firmware
 

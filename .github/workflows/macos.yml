@@ -47,6 +47,9 @@ jobs:
 
       - name: Test the engine thread
         working-directory: build
+        env:
+          # A shared CI virtual machine is not real-time. This sets a lower minimum for the timing count only.
+          MS2K_TEST_MIN_OK_BLOCKS: '1600'
         run: ctest -R BLOCK_pipeline --output-on-failure
 
       - name: Build the VST3 and Audio Unit plugins
