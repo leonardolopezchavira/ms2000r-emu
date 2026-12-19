@@ -74,6 +74,14 @@ These changes let the plugin play at 48 kHz with 128-sample buffers.
 - The `tools/macos` folder contains scripts to build, install, remove and share the app and the plugins.
 - Refer to `tools/macos/README.md`.
 
+## 2026-12-19: Build on GitHub and DMG
+
+- The workflow `.github/workflows/macos.yml` builds the app and the plugins on an Apple Silicon Mac on GitHub.
+- The script `packaging/macos/make_dmg.sh` makes a DMG with the app, the plugins, an install script for the plugins,
+  `READ ME.txt` and the license.
+- The script stops if it finds a firmware or ROM file in the DMG.
+- A tag that starts with `v` makes a GitHub release with the DMG.
+
 ## Firmware
 
 **This fork contains no firmware and no ROM files.** You must use dumps from your own MS2000 or MS2000R. Refer to

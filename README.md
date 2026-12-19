@@ -12,12 +12,14 @@ This documentation follows the ASD-STE100 Simplified Technical English standard.
 
 - [What the emulator is](#what-the-emulator-is)
 - [What this fork changes](#what-this-fork-changes)
+- [Download the app](#download-the-app)
 - [Requirements](#requirements)
 - [Firmware and ROM files](#firmware-and-rom-files)
 - [Build the app and the plugins](#build-the-app-and-the-plugins)
 - [Install the app and the plugins](#install-the-app-and-the-plugins)
 - [Set the plugin engine](#set-the-plugin-engine)
 - [Test the engine thread](#test-the-engine-thread)
+- [Make a release](#make-a-release)
 - [Credits](#credits)
 - [License](#license)
 
@@ -42,6 +44,19 @@ to that macOS port.
 | macOS app | A new icon, a correction for the working folder, and macOS 11 as the minimum version | The app finds the LCD font and keeps its settings. The app operates on macOS 11 and later. |
 | Panel | A new design for the front panel | The panel looks like the hardware unit. |
 | Tools | Scripts to build, install and share the app and the plugins | Refer to [tools/macos/README.md](tools/macos/README.md). |
+
+## Download the app
+
+1. Go to the [Releases](../../releases) page.
+2. Download the file `MS2000R-<version>-macOS-arm64.dmg`.
+3. Open the DMG.
+4. Read `READ ME.txt` in the DMG, and do the installation steps.
+
+The DMG contains the standalone app, the VST3 plugin and the Audio Unit plugin. It contains no firmware and no ROM
+files.
+
+> **NOTE:** The app and the plugins have an ad hoc signature, not an Apple Developer ID signature. For this reason,
+> macOS shows a warning the first time that you open them. `READ ME.txt` tells you how to open them.
 
 ## Requirements
 
@@ -245,6 +260,30 @@ To do the benchmark:
 
 The `sync` mode operates the emulator on the calling thread. The `async` mode operates the emulator on the engine
 thread. The benchmark writes the audio to `<out.f32>`. You can compare the audio from two modes bit for bit.
+
+## Make a release
+
+GitHub Actions builds the app and the plugins on an Apple Silicon Mac. The workflow is
+`.github/workflows/macos.yml`. The script that makes the DMG is `packaging/macos/make_dmg.sh`.
+
+The workflow starts for each push to `main` and for each pull request. It attaches the DMG to the workflow run as an
+artifact.
+
+To make a release:
+
+1. Make a tag that starts with `v`:
+
+   ```
+   git tag v0.9.8-mac.1
+   ```
+
+2. Push the tag to GitHub:
+
+   ```
+   git push origin v0.9.8-mac.1
+   ```
+
+3. Wait until the workflow is complete. The workflow makes a GitHub release with the DMG.
 
 ## Credits
 
