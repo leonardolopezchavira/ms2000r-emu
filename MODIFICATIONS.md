@@ -1,75 +1,83 @@
 # Modifications in this fork
 
-This fork is a **modified version** of ms2000r-emu v0.9.8 (https://github.com/Tuth/ms2000r-emu, commit `b5a5e5c`),
-by Tamás Bársony (Tuth). It was modified in October 2026, mainly for macOS on Apple Silicon. To see every change
-against that commit, compare it with this fork's commit (`git diff b5a5e5c`). Like the original, this program is
-free software under the **GNU General Public License v3** (see `LICENSE.md`), and it comes with **no warranty**.
+This fork is a modified version of [ms2000r-emu](https://github.com/Tuth/ms2000r-emu) version 0.9.8, commit
+`b5a5e5c`, by Tamás Bársony (Tuth). Leonardo Lopez Chavira made the modifications in October 2026, for Macs with
+Apple Silicon.
 
-## What changed
+To see all the changes, compare this fork with the original commit:
 
-**2026-10-23: Apple Silicon build fixes**
-- In `external/dsp56300` (`dsp.h`, `jit.cpp`, `jitblockchain.cpp` and `jittrampoline.h`), the Windows-only
-  `<intrin.h>` is now guarded. Elsewhere, `_ReturnAddress()` maps to `__builtin_return_address(0)`.
-- A diagnostic hexdump read a function pointer that is null on arm64, which crashed the program at startup. That
-  read is now guarded.
+```
+git diff b5a5e5c
+```
 
-**2026-10-23: CPU work, so it plays at 48 kHz with 128-sample buffers**
-- **Engine thread for the plugin** (`source/core/ms2000_block_pipeline.h`).
-  - The machine runs on its own real-time thread, a fixed latency ahead of the host, and the latency is reported
-    to the host.
-  - The output is the same audio, delayed by exactly that latency.
-  - The setting is under Settings → Engine.
-  - The unit test is `source/tests/test_block_pipeline.cpp`; the benchmark is `source/tests/block_bench.cpp`.
-- **DSP JIT settings** in `source/core/dsp56362_emulator.cpp`. Neither changes the audio.
-  - `trackVolatilePMemory` is off.
-  - `enableOptimizer` is off.
-  - `MS2K_DSPVOLATILE=1` and `MS2K_DSPOPT=1` restore the library defaults.
-- **An arm64 port of the `execUntilCycles` JIT trampoline** (`jittrampoline.cpp`). Its output is identical to the
-  x64 version.
+This program is free software under the GNU General Public License v3 (GPL-3.0). Refer to `LICENSE.md`. This
+program comes with no warranty.
 
-**2026-10-24: macOS app**
-- An app icon (`cmake/macos/MS2000R.icns`).
-- GLFW is told not to change the working directory to the bundle's `Contents/Resources` folder, so the app keeps
-  finding the LCD font and keeps its settings.
-- The minimum macOS is now 11.0 (`CMAKE_OSX_DEPLOYMENT_TARGET`).
+This document follows the ASD-STE100 Simplified Technical English standard.
 
-**2026-10-24: look (VISUAL-1)**
-- The panel is drawn like the hardware: metallic paint, rack ears, knurled knobs, LEDs that glow, and an LCD behind
-  glass.
-- The model name is printed in plain type. There is no maker's logo.
-- The controls round the panel use a modern dark style (`source/gui/modern_style.h`).
+## 2026-10-23: Build corrections for Apple Silicon
 
-## Building it on an Apple Silicon Mac
+- The `<intrin.h>` header is for Windows only. The code now uses it only on Windows. This change is in these files
+  of `external/dsp56300`: `dsp.h`, `jit.cpp`, `jitblockchain.cpp` and `jittrampoline.h`.
+- On other systems, `_ReturnAddress()` now uses `__builtin_return_address(0)`.
+- A diagnostic hexdump read a function pointer. On arm64, this pointer is null, and the program crashed when it
+  started. The code now does a check of the pointer before it reads it.
 
-**You need:**
-- Xcode Command Line Tools (`xcode-select --install`)
-- CMake 3.16 or later, and Ninja
-- an internet connection, because JUCE, Dear ImGui and GLFW are fetched while building
+## 2026-10-23: CPU performance
 
-**App:**
+These changes let the plugin play at 48 kHz with 128-sample buffers.
 
-    cmake -S . -B build.nosync -G Ninja -DCMAKE_BUILD_TYPE=Release
-    cmake --build build.nosync --target MS2000R_app
+### Engine thread for the plugin
 
-**Plugins** (VST3 and Audio Unit):
+- File: `source/core/ms2000_block_pipeline.h`.
+- The emulator operates on its own real-time thread. This thread calculates the audio a fixed latency before the
+  host asks for it.
+- The plugin tells the host the latency.
+- The audio is the same as the audio from the host thread. The only difference is the latency.
+- To change the setting, use the engine list in the plugin **Settings**. The default is auto (approximately 5 ms).
+- The unit test is `source/tests/test_block_pipeline.cpp`.
+- The benchmark is `source/tests/block_bench.cpp`.
 
-    cmake -S . -B build_vst.nosync -G Ninja -DCMAKE_BUILD_TYPE=Release -DMS2K_BUILD_VST3=ON
-    cmake --build build_vst.nosync --target MS2000R_Shim MS2000R_AUShim
+### Settings of the DSP code generator
 
-The results are:
-- `build.nosync/MS2000R.app`
-- `build_vst.nosync/VST3_multi/MS2000R.vst3`
-- `build_vst.nosync/AU_multi/MS2000R.component`
+- File: `source/core/dsp56362_emulator.cpp`.
+- `trackVolatilePMemory` is now off.
+- `enableOptimizer` is now off.
+- These changes do not change the audio.
+- These changes make the CPU peaks smaller when the program changes.
+- To set the dsp56300 library defaults again, set `MS2K_DSPVOLATILE=1` and `MS2K_DSPOPT=1`.
 
-**The source path must not contain spaces**, because the build files cannot handle them.
+### arm64 port of the code generator trampoline
 
-`tools/macos/` holds the scripts this fork's macOS packages are made with; `tools/macos/README.md` explains them.
+- File: `external/dsp56300/source/dsp56kEmu/jittrampoline.cpp`.
+- The `execUntilCycles` trampoline now has an arm64 version.
+- Its output is the same as the output of the x64 version.
 
-JUCE, Dear ImGui and GLFW are fetched at configure time, at the versions pinned in `CMakeLists.txt`.
+## 2026-10-24: macOS app
+
+- The app has a new icon: `cmake/macos/MS2000R.icns`.
+- GLFW does not change the working folder to `Contents/Resources` in the app bundle. Before this change, the app did
+  not find the LCD font and did not keep its settings. This change is in `source/gui/gui_platform_mac.mm`.
+- The minimum macOS version is now 11.0. This change is in `CMAKE_OSX_DEPLOYMENT_TARGET` in `CMakeLists.txt`.
+
+## 2026-10-24: Front panel design (VISUAL-1)
+
+- The panel now looks like the hardware unit. It has metallic paint, rack ears, knurled knobs, LEDs that glow, and
+  an LCD behind glass.
+- The panel shows the model name in plain type. It does not show the logo of the manufacturer.
+- The controls around the panel have a dark style. This style is in `source/gui/modern_style.h`.
+- These changes are in `source/gui/vector_panel.h`, `source/gui/vector_panel_imgui.h`, `source/gui/thin_gui.cpp`
+  and `source/plugin/PluginEditor.cpp`.
+
+## 2026-10-24: Scripts for macOS
+
+- The `tools/macos` folder contains scripts to build, install, remove and share the app and the plugins.
+- Refer to `tools/macos/README.md`.
 
 ## Firmware
 
-**This copy contains no firmware and no ROM.** The emulator needs dumps from your own MS2000 or MS2000R. See
-`README.md` ("What you need - NOT included").
+**This fork contains no firmware and no ROM files.** You must use dumps from your own MS2000 or MS2000R. Refer to
+"Firmware and ROM files" in `README.md`.
 
-KORG and MS2000 are trademarks of KORG Inc. This project is not affiliated with or endorsed by KORG.
+KORG and MS2000 are trademarks of KORG Inc. This project has no affiliation with KORG Inc. KORG Inc. does not
+endorse this project.
