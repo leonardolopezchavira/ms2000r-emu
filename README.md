@@ -283,7 +283,11 @@ To make a release:
    git push origin v0.9.8-mac.1
    ```
 
-3. Wait until the workflow is complete. The workflow makes a GitHub release with the DMG.
+3. Wait until the workflow is complete. The workflow makes a GitHub release with these files:
+
+   - The DMG.
+   - An archive of the source code of JUCE, Dear ImGui and GLFW, as the build compiled them. The GPL-3.0 license
+     makes it necessary to give this source code with the app.
 
 ## Credits
 

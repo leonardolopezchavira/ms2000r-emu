@@ -39,6 +39,7 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "dmg=MS2000R-${VERSION}-macOS-arm64.dmg" >> "$GITHUB_OUTPUT"
+          echo "src=MS2000R-${VERSION}-third-party-sources.tar.gz" >> "$GITHUB_OUTPUT"
 
       - name: Build the app
         run: |
@@ -66,6 +67,13 @@ jobs:
             "${{ steps.ver.outputs.dmg }}" \
             "${{ steps.ver.outputs.version }}"
 
+      - name: Make the archive of the third-party sources
+        run: |
+          bash packaging/macos/make_third_party_sources.sh \
+            build build_vst \
+            "${{ steps.ver.outputs.src }}" \
+            "${{ steps.ver.outputs.version }}"
+
       - name: Upload the DMG
         uses: actions/upload-artifact@v4
         with:
@@ -73,8 +81,17 @@ jobs:
           path: ${{ steps.ver.outputs.dmg }}
           if-no-files-found: error
 
+      - name: Upload the third-party sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.ver.outputs.src }}
+          path: ${{ steps.ver.outputs.src }}
+          if-no-files-found: error
+          compression-level: 0
+
     outputs:
       dmg: ${{ steps.ver.outputs.dmg }}
+      src: ${{ steps.ver.outputs.src }}
       version: ${{ steps.ver.outputs.version }}
 
   release:
@@ -88,10 +105,15 @@ jobs:
         with:
           name: ${{ needs.build.outputs.dmg }}
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.src }}
+
       - name: Make the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           DMG: ${{ needs.build.outputs.dmg }}
+          SRC: ${{ needs.build.outputs.src }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           cat > notes.md <<EOF
@@ -103,8 +125,11 @@ jobs:
 
           The app and the plugins have an ad hoc signature. The first time you open them, macOS shows a warning.
           READ ME.txt tells you how to open them.
+
+          **${SRC}** contains the source code of the third-party libraries in the app and the plugins (JUCE,
+          Dear ImGui and GLFW), as the build compiled them. The source code of the emulator is in this repository.
           EOF
-          gh release create "$GITHUB_REF_NAME" "$DMG" \
+          gh release create "$GITHUB_REF_NAME" "$DMG" "$SRC" \
             --repo "$GITHUB_REPOSITORY" \
             --title "MS2000R ${VERSION} for macOS" \
             --notes-file notes.md

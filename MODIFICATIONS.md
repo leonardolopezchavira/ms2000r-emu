@@ -81,6 +81,8 @@ These changes let the plugin play at 48 kHz with 128-sample buffers.
   `READ ME.txt` and the license.
 - The script stops if it finds a firmware or ROM file in the DMG.
 - A tag that starts with `v` makes a GitHub release with the DMG.
+- The script `packaging/macos/make_third_party_sources.sh` makes an archive of the source code of JUCE, Dear ImGui
+  and GLFW, as the build compiled them. The release also contains this archive.
 - In `source/tests/test_block_pipeline.cpp`, the variable `MS2K_TEST_MIN_OK_BLOCKS` sets the minimum number of
   continuous blocks in the stall test. The default is 1800. The workflow sets 1600, because a CI virtual machine is
   not real-time.
