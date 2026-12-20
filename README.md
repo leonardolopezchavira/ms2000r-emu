@@ -1,7 +1,8 @@
 # ms2000r-emu: macOS fork
 
 This repository is a fork of [ms2000r-emu](https://github.com/Tuth/ms2000r-emu) by Tamás Bársony (Tuth). The
-fork starts at version 0.9.8 (commit `b5a5e5c`). It adds changes for Macs with Apple Silicon.
+fork starts at version 0.9.8 (commit `b5a5e5c`). It contains the changes of the original project up to version
+0.9.10 (commit `f6532de`). It adds changes for Macs with Apple Silicon.
 
 This document gives only the changes in this fork. For all other data about the emulator, refer to the
 [original project](https://github.com/Tuth/ms2000r-emu).
@@ -40,6 +41,7 @@ to that macOS port.
 |---|---|---|
 | Build | Corrections for the arm64 processor in the dsp56300 library | The code compiles on Apple Silicon. The app does not crash when it starts. |
 | Plugin engine | A new engine thread operates the emulator before the host asks for the audio | The plugin plays at 48 kHz with 128-sample buffers without dropouts. |
+| Offline render | In an offline render, the plugin waits for the engine thread | A bounce or an export has the same audio as real time, with no silence. |
 | DSP code | Two settings of the DSP code generator are off. A part of the code generator is ported to arm64. | Program changes cause smaller CPU peaks. The audio is the same, bit for bit. |
 | macOS app | A new icon, a correction for the working folder, and macOS 11 as the minimum version | The app finds the LCD font and keeps its settings. The app operates on macOS 11 and later. |
 | Panel | A new design for the front panel | The panel looks like the hardware unit. |
@@ -274,13 +276,13 @@ To make a release:
 1. Make a tag that starts with `v`:
 
    ```
-   git tag v0.9.8-mac.1
+   git tag v0.9.10-mac.1
    ```
 
 2. Push the tag to GitHub:
 
    ```
-   git push origin v0.9.8-mac.1
+   git push origin v0.9.10-mac.1
    ```
 
 3. Wait until the workflow is complete. The workflow makes a GitHub release with these files:
