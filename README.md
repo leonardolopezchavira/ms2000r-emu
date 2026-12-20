@@ -41,6 +41,7 @@ to that macOS port.
 |---|---|---|
 | Build | Corrections for the arm64 processor in the dsp56300 library | The code compiles on Apple Silicon. The app does not crash when it starts. |
 | Plugin engine | A new engine thread operates the emulator before the host asks for the audio | The plugin plays at 48 kHz with 128-sample buffers without dropouts. |
+| Offline render | In an offline render, the plugin waits for the engine thread | A bounce or an export has the same audio as real time, with no silence. |
 | DSP code | Two settings of the DSP code generator are off. A part of the code generator is ported to arm64. | Program changes cause smaller CPU peaks. The audio is the same, bit for bit. |
 | macOS app | A new icon, a correction for the working folder, and macOS 11 as the minimum version | The app finds the LCD font and keeps its settings. The app operates on macOS 11 and later. |
 | Panel | A new design for the front panel | The panel looks like the hardware unit. |

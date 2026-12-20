@@ -12,6 +12,7 @@
 //   mode "multi"  (MULTI-1): three instances in this process, played block by block in turn: #0 the usual note
 //                 (its WAV is <out.wav>, compare it with a single-instance run), #1 a G4 1.5 s later, #2 no note
 //                 (<out>_1.wav, <out>_2.wav). Needs the multi bundle (build_vst/VST3_multi).
+// MS2K_TEST_OFFLINE=1 (OFFLINE-1): every mode runs as an offline render (setNonRealtime) - the engine thread waits.
 //   mode "reboot" (VST3-2): 1 s in, a state with a different flash is set while the machine runs (a power
 //                 cycle); the note is played 5 s after that; the WAV / RMS show the machine came back.
 #include <JuceHeader.h>
@@ -51,6 +52,8 @@ std::unique_ptr<juce::AudioPluginInstance> load(juce::VST3PluginFormat& fmt, con
     auto inst = fmt.createInstanceFromDescription(d, rate, block, err);
     if (!inst) { std::cerr << "load failed: " << err << "\n"; return {}; }
     inst->enableAllBuses();
+    // OFFLINE-1: MS2K_TEST_OFFLINE=1 = the host says it renders offline (a DAW's bounce / export), as VST3 kOffline
+    if (const char* e = std::getenv("MS2K_TEST_OFFLINE"); e && *e == '1') inst->setNonRealtime(true);
     return inst;
 }
 // renders [from, to) of out, a note-on / note-off at absolute sample positions

@@ -207,6 +207,8 @@ private:
     void engineThreadInit();                             // engine thread: real-time priority
     MS2000::Ms2kBlockPipeline m_pipe;
     bool m_async = false;                                // the pipeline runs (set in prepareToPlay)
+    std::chrono::microseconds m_rtWait{ 2000 };          // OFFLINE-1: how long a real-time block waits for the engine
+    bool m_offlineWait = false;                          // OFFLINE-1: the pipeline waits as for an offline render (host thread)
     int m_blockSize = 512;
     juce::MidiBuffer m_engMidi;                          // engine thread: the job's MIDI in, then its MIDI out
     std::atomic<double> m_engLoad{ 0.0 };                // engine ms per job / block duration, smoothed

@@ -737,9 +737,11 @@ void Ms2kProcessor::startEngine(int samplesPerBlock)
     m_pipe.setLatency(lat);
     // a late engine: wait up to 60 % of a block on the host's audio thread, then play silence for what is missing
     const double blockUs = 1.0e6 * double(m_blockSize) / m_hostRate;
-    m_pipe.setMaxWait(std::chrono::microseconds(int64_t(blockUs * 0.6)));
+    m_rtWait = std::chrono::microseconds(int64_t(blockUs * 0.6));
     if (const char* e = std::getenv("MS2K_ENGINEWAIT"); e && *e)   // tests: an unpaced host waits for the engine (ms)
-        m_pipe.setMaxWait(std::chrono::microseconds(int64_t(std::atof(e) * 1000.0)));
+        m_rtWait = std::chrono::microseconds(int64_t(std::atof(e) * 1000.0));
+    m_pipe.setMaxWait(m_rtWait);
+    m_offlineWait = false;
     m_engMidi.ensureSize(65536 + 4096);
     m_engLoad = 0.0;
     m_pipe.start([this](MS2000::Ms2kBlockPipeline::Job& j) { engineJob(j); }, [this] { engineThreadInit(); });
@@ -852,6 +854,16 @@ void Ms2kProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
     if (N <= 0) { midi.clear(); return; }
     addHostClock(midi, N);                               // the play head is only valid here
     if (!m_async) { renderBlock(buffer, midi); return; }
+    // OFFLINE-1 (2026-12-19): in an offline render (bounce / export) the host calls faster than real time and does
+    // not wait for the engine - with the real-time wait (60 % of a block) every late job became silence, and a
+    // 12 s render came out silent. Offline the host waits for each job, so the output is the real-time output
+    // sample for sample, still delayed by the reported latency (the host compensates it). Only this thread reads
+    // the wait, so it is set here, per block.
+    const bool offline = isNonRealtime();
+    if (offline != m_offlineWait) {
+        m_offlineWait = offline;
+        m_pipe.setMaxWait(offline ? std::chrono::microseconds(10'000'000) : m_rtWait);
+    }
 
     const int nIn = getTotalNumInputChannels();
     const int maxF = int(m_pipe.maxFrames());

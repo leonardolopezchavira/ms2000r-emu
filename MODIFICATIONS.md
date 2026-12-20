@@ -88,6 +88,18 @@ These changes let the plugin play at 48 kHz with 128-sample buffers.
   continuous blocks in the stall test. The default is 1800. The workflow sets 1600, because a CI virtual machine is
   not real-time.
 
+## 2026-12-19: Offline render with the engine thread (OFFLINE-1)
+
+- File: `source/plugin/PluginProcessor.cpp`.
+- In an offline render (bounce or export), the host calls the plugin faster than real time. Before this change,
+  the plugin waited for the engine thread for only 60 % of a block and then played silence. An offline render
+  with the engine thread was silent or had gaps.
+- Now, when the host renders offline, the plugin waits for the engine thread until each block is ready. The audio
+  is the same as in real time. The host compensates the latency.
+- In real time, the plugin operates as before.
+- To test this, set `MS2K_TEST_OFFLINE=1` for `MS2000R_HostTest`. The test host then tells the plugin that it
+  renders offline. This change is in `source/plugin/HostTest.cpp`.
+
 ## 2026-12-19: Changes from the original project, version 0.9.10
 
 The fork now contains these changes from the original project:
