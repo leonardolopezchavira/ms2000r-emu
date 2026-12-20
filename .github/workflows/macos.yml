@@ -2,7 +2,7 @@ name: macOS build
 
 # Builds the app, the VST3 plugin and the Audio Unit plugin on an Apple Silicon Mac, and makes a DMG.
 # - Every push to main, every pull request and every manual start: the DMG is a workflow artifact.
-# - A tag that starts with "v" (for example v0.9.8-mac.1): the DMG also goes into a GitHub release.
+# - A tag that starts with "v" (for example v0.9.10-mac.1): the DMG also goes into a GitHub release.
 
 on:
   push:

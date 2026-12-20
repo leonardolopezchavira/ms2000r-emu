@@ -4,10 +4,11 @@ This fork is a modified version of [ms2000r-emu](https://github.com/Tuth/ms2000r
 `b5a5e5c`, by Tamás Bársony (Tuth). Leonardo Lopez Chavira made the modifications in October 2026, for Macs with
 Apple Silicon.
 
-To see all the changes, compare this fork with the original commit:
+The fork contains the changes of the original project up to version 0.9.10, commit `f6532de`. To see all the
+changes of this fork, compare it with that commit:
 
 ```
-git diff b5a5e5c
+git diff f6532de
 ```
 
 This program is free software under the GNU General Public License v3 (GPL-3.0). Refer to `LICENSE.md`. This
@@ -86,6 +87,17 @@ These changes let the plugin play at 48 kHz with 128-sample buffers.
 - In `source/tests/test_block_pipeline.cpp`, the variable `MS2K_TEST_MIN_OK_BLOCKS` sets the minimum number of
   continuous blocks in the stall test. The default is 1800. The workflow sets 1600, because a CI virtual machine is
   not real-time.
+
+## 2026-12-19: Changes from the original project, version 0.9.10
+
+The fork now contains these changes from the original project:
+
+- Project state recall in hosts (version 0.9.10). The plugin state keeps the program, the edit buffer, the GLOBAL
+  data, AudioInThru and the LCD page. When the machine starts, the plugin sends this data to it again.
+- The A/D converter does less work in the MCU emulation (version 0.9.10). The audio does not change.
+- The plugin LCD is a dot matrix that the plugin calculates at the size of the display (version 0.9.9). This
+  replaces the LCD of the front panel design (VISUAL-1) in the plugin.
+- The profile-guided build for Windows (version 0.9.9). It has no effect on macOS.
 
 ## Firmware
 

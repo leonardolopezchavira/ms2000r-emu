@@ -1,7 +1,8 @@
 # ms2000r-emu: macOS fork
 
 This repository is a fork of [ms2000r-emu](https://github.com/Tuth/ms2000r-emu) by Tamás Bársony (Tuth). The
-fork starts at version 0.9.8 (commit `b5a5e5c`). It adds changes for Macs with Apple Silicon.
+fork starts at version 0.9.8 (commit `b5a5e5c`). It contains the changes of the original project up to version
+0.9.10 (commit `f6532de`). It adds changes for Macs with Apple Silicon.
 
 This document gives only the changes in this fork. For all other data about the emulator, refer to the
 [original project](https://github.com/Tuth/ms2000r-emu).
@@ -274,13 +275,13 @@ To make a release:
 1. Make a tag that starts with `v`:
 
    ```
-   git tag v0.9.8-mac.1
+   git tag v0.9.10-mac.1
    ```
 
 2. Push the tag to GitHub:
 
    ```
-   git push origin v0.9.8-mac.1
+   git push origin v0.9.10-mac.1
    ```
 
 3. Wait until the workflow is complete. The workflow makes a GitHub release with these files:
